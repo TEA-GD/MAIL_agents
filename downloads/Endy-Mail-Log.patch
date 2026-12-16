@@ -24,10 +24,10 @@ index b22f2e3..efab220 100644
           connectionString="Data Source=(LocalDB)\MSSQLLocalDB;Initial Catalog=EndyFroDemo;Integrated Security=True" />
 diff --git a/MAIL-LOG.md b/MAIL-LOG.md
 new file mode 100644
-index 0000000..3e29512
+index 0000000..47327a5
 --- /dev/null
 +++ b/MAIL-LOG.md
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,83 @@
 +# Mail logs in the Endy portal
 +
 +The existing Linux Endy Log Browser handles sign-in. The upload service needs no dashboard password or nginx.
@@ -47,11 +47,9 @@ index 0000000..3e29512
 +```ini
 +ENDY_DOMAINS=company.example
 +ENDY_CLIENT_NETWORKS=10.10.10.0/24
-+ENDY_CERT=/etc/endy/mail.crt
-+ENDY_TLS_KEY=/etc/endy/mail.key
 +```
 +
-+Domains classify From addresses. Networks restrict uploads by direct client IP. Both accept comma-separated lists. Configure the firewall for the same networks. Allowed clients can fabricate events. Use a trusted TLS certificate chain with IP SAN 10.10.10.10 and a private key readable only by the service account and administrators. Ensure Thunderbird trusts the issuing CA. Free the LAN port from any previous proxy first.
++Domains classify From addresses. Networks restrict uploads by direct client IP. Both accept comma-separated lists. Configure the firewall for the same networks. Allowed clients can fabricate events. Version 1.3 uses plain HTTP without TLS. Anyone on the traffic path can read or modify addresses and attachment metadata. Upgrade both the receiver and the extension together. Earlier HTTPS clients cannot connect. Clear the old certificate settings from the service environment. Drain pending uploads before switching if they must remain encrypted.
 +
 +```bash
 +chmod 600 ~/.config/endy/mail-log.env
@@ -99,7 +97,7 @@ index 0000000..3e29512
 +## Connect Thunderbird
 +
 +1. Install [Endy-Mail-Log.xpi](downloads/Endy-Mail-Log.xpi?raw=true) using the Add-ons and Themes gear menu or your approved deployment policy. Rebuild with `(cd thunderbird && zip ../Endy-Mail-Log.xpi manifest.json background.js)` into a fresh archive.
-+2. Reporting starts automatically for the Thunderbird profile's default account. No preferences or enable button are required. Verify that the default mailbox is authorized before installation, including on upgrades from previously disabled configurations. This follows the profile default even if it is a personal account. It does not identify the Windows login or follow the open folder. With no default, reporting pauses. All uploads go to **https://10.10.10.10:8290/api/mail** and redirects are refused. Drain old queues before upgrading. Version 1.0 reports and credentials are discarded on upgrade. Version 1.1 retries remain scoped to their original account.
++2. Reporting starts automatically for the Thunderbird profile's default account. No preferences or enable button are required. Verify that the default mailbox is authorized before installation, including on upgrades from previously disabled configurations. This follows the profile default even if it is a personal account. It does not identify the Windows login or follow the open folder. With no default, reporting pauses. All uploads go to **http://10.10.10.10:8290/api/mail** and redirects are refused. Drain old queues before upgrading. Version 1.0 reports and credentials are discarded on upgrade. Version 1.1 retries remain scoped to their original account.
 +3. Receive a test message from an outside address and another from an internal address with two files. Refresh Mail logs. Check External senders and With attachments. An internal message without files should not appear. Check a second account produces no reports.
 +
 +## Scope and handling
@@ -114,7 +112,7 @@ index 0000000..3e29512
 +
 +Run `node tests/mail.js` with Node 22+ for simulated extension events. With Flask, psycopg[binary] and pgserver installed run `PYTHONPATH=.:browser python tests/mail_log.py` for isolated PostgreSQL tests.
 diff --git a/README.md b/README.md
-index 39f8dba..ba772ae 100644
+index 39f8dba..a65bf8c 100644
 --- a/README.md
 +++ b/README.md
 @@ -1,4 +1,11 @@
@@ -124,7 +122,7 @@ index 39f8dba..ba772ae 100644
 +
 +[Installation guide](MAIL-LOG.md) · [Download the Thunderbird 140+ extension](downloads/Endy-Mail-Log.xpi?raw=true) · [Endy integration patch](downloads/Endy-Mail-Log.patch) · [Source bundle](downloads/Endy-source.zip)
 +
-+The [Thunderbird extension](thunderbird/) reports incoming mail metadata automatically for the default Thunderbird account. The [PostgreSQL Log module](ingestion/mail_log/) displays external messages and mail with attachments. Version 1.2 sends keyless uploads only to https://10.10.10.10:8290/api/mail. Use the existing Endy Log Browser login. See the [portal patch](downloads/Endy-portal.patch) and installation guide.
++The [Thunderbird extension](thunderbird/) reports incoming mail metadata automatically for the default Thunderbird account. The [PostgreSQL Log module](ingestion/mail_log/) displays external messages and mail with attachments. Version 1.3 sends keyless uploads only to http://10.10.10.10:8290/api/mail. Use the existing Endy Log Browser login. See the [portal patch](downloads/Endy-portal.patch) and installation guide.
 +
 +## Endy integration reference
  
@@ -1891,7 +1889,7 @@ index 0000000..460164f
 +</html>
 diff --git a/ingestion/install-mail-log.sh b/ingestion/install-mail-log.sh
 new file mode 100644
-index 0000000..f288013
+index 0000000..8de439f
 --- /dev/null
 +++ b/ingestion/install-mail-log.sh
 @@ -0,0 +1,20 @@
@@ -1912,7 +1910,7 @@ index 0000000..f288013
 +export ENDY_KEYLESS="${ENDY_KEYLESS:-1}"
 +exec "$app/venv/bin/python" -m gunicorn --chdir "$app/mail_log" \
 +    --bind 10.10.10.10:8290 --threads 4 --access-logfile - \
-+    --certfile "${ENDY_CERT:?Set ENDY_CERT}" --keyfile "${ENDY_TLS_KEY:?Set ENDY_TLS_KEY}" 'app:create_app()'
++    'app:create_app()'
 +RUN
 +chmod 755 "$prefix/bin/endy-mail-log"
 diff --git a/ingestion/mail_log/app.py b/ingestion/mail_log/app.py
@@ -2001,7 +1999,7 @@ index 0000000..e336829
 +    return app
 diff --git a/tests/mail.js b/tests/mail.js
 new file mode 100644
-index 0000000..ca1bd71
+index 0000000..2d389c4
 --- /dev/null
 +++ b/tests/mail.js
 @@ -0,0 +1,56 @@
@@ -2027,7 +2025,7 @@ index 0000000..ca1bd71
 +const msg = {id:1,author:"A <a@external.test>",recipients:["b@corp.test"],ccList:["c@corp.test"],subject:"private"};
 +const sent = [];
 +global.fetch = async (url, options) => {
-+  assert.equal(url,"https://10.10.10.10:8290/api/mail");
++  assert.equal(url,"http://10.10.10.10:8290/api/mail");
 +  assert.equal(options.headers.Authorization,undefined);
 +  assert.equal(options.redirect,"error");
 +  sent.push(JSON.parse(options.body));
@@ -2135,7 +2133,7 @@ index 0000000..45b8dc5
 +    print("Mail Log PostgreSQL checks passed")
 diff --git a/thunderbird/background.js b/thunderbird/background.js
 new file mode 100644
-index 0000000..6dc0c3e
+index 0000000..30e4129
 --- /dev/null
 +++ b/thunderbird/background.js
 @@ -0,0 +1,80 @@
@@ -2164,7 +2162,7 @@ index 0000000..6dc0c3e
 +  while (pending.length) {
 +    if ((await messenger.accounts.getDefault(false))?.id !== account.id) return;
 +    try {
-+      const response = await fetch("https://10.10.10.10:8290/api/mail", {
++      const response = await fetch("http://10.10.10.10:8290/api/mail", {
 +        method:"POST", redirect:"error", credentials:"omit", signal:AbortSignal.timeout(15000),
 +        headers:{"Content-Type":"application/json"},
 +        body:JSON.stringify(pending[0])
@@ -2173,7 +2171,7 @@ index 0000000..6dc0c3e
 +        console.warn("Endy rejected a report for format or size.");
 +      } else if (response.status !== 204) throw Error();
 +    } catch {
-+      console.warn("Endy upload paused. Check server and certificate.");
++      console.warn("Endy upload paused. Check server and network.");
 +      return;
 +    }
 +    pending.shift();
@@ -2221,15 +2219,15 @@ index 0000000..6dc0c3e
 +messenger.alarms.create("retry", {periodInMinutes:5});
 diff --git a/thunderbird/manifest.json b/thunderbird/manifest.json
 new file mode 100644
-index 0000000..fcdea2b
+index 0000000..e2cdcbe
 --- /dev/null
 +++ b/thunderbird/manifest.json
 @@ -0,0 +1,24 @@
 +{
 +  "manifest_version": 2,
 +  "name": "Endy Mail Log",
-+  "version": "1.2.0",
-+  "description": "Automatically send incoming sender, recipient and attachment metadata for Thunderbird's default account to 10.10.10.10:8290.",
++  "version": "1.3.0",
++  "description": "Automatically send incoming sender, recipient and attachment metadata via plaintext HTTP for Thunderbird's default account to 10.10.10.10:8290.",
 +  "applications": {
 +    "gecko": {
 +      "id": "mail-log@endy.local",
@@ -2241,7 +2239,7 @@ index 0000000..fcdea2b
 +    "messagesRead",
 +    "storage",
 +    "alarms",
-+    "https://10.10.10.10/*"
++    "http://10.10.10.10/*"
 +  ],
 +  "background": {
 +    "scripts": [

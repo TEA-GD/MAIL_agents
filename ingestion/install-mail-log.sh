@@ -15,6 +15,6 @@ fi
 export ENDY_KEYLESS="${ENDY_KEYLESS:-1}"
 exec "$app/venv/bin/python" -m gunicorn --chdir "$app/mail_log" \
     --bind 10.10.10.10:8290 --threads 4 --access-logfile - \
-    --certfile "${ENDY_CERT:?Set ENDY_CERT}" --keyfile "${ENDY_TLS_KEY:?Set ENDY_TLS_KEY}" 'app:create_app()'
+    'app:create_app()'
 RUN
 chmod 755 "$prefix/bin/endy-mail-log"

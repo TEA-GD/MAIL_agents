@@ -17,11 +17,9 @@ Replace these examples with your actual settings.
 ```ini
 ENDY_DOMAINS=company.example
 ENDY_CLIENT_NETWORKS=10.10.10.0/24
-ENDY_CERT=/etc/endy/mail.crt
-ENDY_TLS_KEY=/etc/endy/mail.key
 ```
 
-Domains classify From addresses. Networks restrict uploads by direct client IP. Both accept comma-separated lists. Configure the firewall for the same networks. Allowed clients can fabricate events. Use a trusted TLS certificate chain with IP SAN 10.10.10.10 and a private key readable only by the service account and administrators. Ensure Thunderbird trusts the issuing CA. Free the LAN port from any previous proxy first.
+Domains classify From addresses. Networks restrict uploads by direct client IP. Both accept comma-separated lists. Configure the firewall for the same networks. Allowed clients can fabricate events. Version 1.3 uses plain HTTP without TLS. Anyone on the traffic path can read or modify addresses and attachment metadata. Upgrade both the receiver and the extension together. Earlier HTTPS clients cannot connect. Clear the old certificate settings from the service environment. Drain pending uploads before switching if they must remain encrypted.
 
 ```bash
 chmod 600 ~/.config/endy/mail-log.env
@@ -69,7 +67,7 @@ Open **Endy Log Browser → Tables → public → Mail logs**. Use Show to filte
 ## Connect Thunderbird
 
 1. Install [Endy-Mail-Log.xpi](downloads/Endy-Mail-Log.xpi?raw=true) using the Add-ons and Themes gear menu or your approved deployment policy. Rebuild with `(cd thunderbird && zip ../Endy-Mail-Log.xpi manifest.json background.js)` into a fresh archive.
-2. Reporting starts automatically for the Thunderbird profile's default account. No preferences or enable button are required. Verify that the default mailbox is authorized before installation, including on upgrades from previously disabled configurations. This follows the profile default even if it is a personal account. It does not identify the Windows login or follow the open folder. With no default, reporting pauses. All uploads go to **https://10.10.10.10:8290/api/mail** and redirects are refused. Drain old queues before upgrading. Version 1.0 reports and credentials are discarded on upgrade. Version 1.1 retries remain scoped to their original account.
+2. Reporting starts automatically for the Thunderbird profile's default account. No preferences or enable button are required. Verify that the default mailbox is authorized before installation, including on upgrades from previously disabled configurations. This follows the profile default even if it is a personal account. It does not identify the Windows login or follow the open folder. With no default, reporting pauses. All uploads go to **http://10.10.10.10:8290/api/mail** and redirects are refused. Drain old queues before upgrading. Version 1.0 reports and credentials are discarded on upgrade. Version 1.1 retries remain scoped to their original account.
 3. Receive a test message from an outside address and another from an internal address with two files. Refresh Mail logs. Check External senders and With attachments. An internal message without files should not appear. Check a second account produces no reports.
 
 ## Scope and handling

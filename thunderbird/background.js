@@ -23,7 +23,7 @@ async function flush() {
   while (pending.length) {
     if ((await messenger.accounts.getDefault(false))?.id !== account.id) return;
     try {
-      const response = await fetch("https://10.10.10.10:8290/api/mail", {
+      const response = await fetch("http://10.10.10.10:8290/api/mail", {
         method:"POST", redirect:"error", credentials:"omit", signal:AbortSignal.timeout(15000),
         headers:{"Content-Type":"application/json"},
         body:JSON.stringify(pending[0])
@@ -32,7 +32,7 @@ async function flush() {
         console.warn("Endy rejected a report for format or size.");
       } else if (response.status !== 204) throw Error();
     } catch {
-      console.warn("Endy upload paused. Check server and certificate.");
+      console.warn("Endy upload paused. Check server and network.");
       return;
     }
     pending.shift();

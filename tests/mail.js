@@ -20,7 +20,7 @@ global.messenger = {
 const msg = {id:1,author:"A <a@external.test>",recipients:["b@corp.test"],ccList:["c@corp.test"],subject:"private"};
 const sent = [];
 global.fetch = async (url, options) => {
-  assert.equal(url,"https://10.10.10.10:8290/api/mail");
+  assert.equal(url,"http://10.10.10.10:8290/api/mail");
   assert.equal(options.headers.Authorization,undefined);
   assert.equal(options.redirect,"error");
   sent.push(JSON.parse(options.body));
