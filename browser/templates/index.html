@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% if selected %}{{ selected[1] }} · {% endif %}Endy Log Browser</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='browser.css') }}">
+</head>
+<body>
+  {% set mail = selected and selected[0] == 'public' and selected[1] == 'endy_mail_log' %}
+  {% set view = request.args.get('view', '') if mail else '' %}
+  <header class="masthead">
+    <a class="brand" href="{{ url_for('index') }}">Endy <span>Log Browser</span></a>
+    {% if database %}<span class="database">{{ database }} <span>Read only</span></span>{% endif %}
+    <a class="button" href="{{ url_for('operations') }}">Operations</a>
+  </header>
+  <div class="layout">
+    <aside>
+      <h2>Tables</h2>
+      <nav aria-label="Database tables">
+        {% for group in tables|groupby(0, case_sensitive=true) %}
+          <section class="schema">
+            <h3>{{ group.grouper }}</h3>
+            <ul>
+              {% for schema, table, oid in group.list %}
+                <li><a href="{{ url_for('index', schema=schema, table=table, q=term or none) }}"
+                  {% if selected and selected[2] == oid %}aria-current="page"{% endif %}>{{ 'Mail logs' if schema == 'public' and table == 'endy_mail_log' else table }}</a></li>
+              {% endfor %}
+            </ul>
+          </section>
+        {% else %}
+          <p class="secondary">No tables available.</p>
+        {% endfor %}
+      </nav>
+    </aside>
+    <main>
+      {% if error %}
+        <h1>Database unavailable</h1>
+        <p role="alert">{{ error }}</p>
+        <a class="button" href="{{ url_for('index') }}">Retry</a>
+      {% elif selected %}
+        <div class="table-heading">
+          <div>
+            <p class="secondary">{{ selected[0] }}</p>
+            <h1>{{ 'Mail logs' if mail else selected[1] }}</h1>
+          </div>
+          <a class="button" href="{{ url_for('index', schema=selected[0], table=selected[1], page=page, q=term or none, start=date_from or none, end=date_before or none, view=view or none) }}">Refresh</a>
+        </div>
+        {% if columns %}
+          <form class="log-search" method="get" action="{{ url_for('index') }}" role="search">
+            <input type="hidden" name="schema" value="{{ selected[0] }}">
+            <input type="hidden" name="table" value="{{ selected[1] }}">
+            {% if mail %}
+              <label for="mail-view">Show</label>
+              <select id="mail-view" name="view">
+                {% for code, text in [('', 'All logged mail'), ('external', 'External senders'), ('files', 'With attachments')] %}
+                  <option value="{{ code }}" {% if view == code %}selected{% endif %}>{{ text }}</option>
+                {% endfor %}
+              </select>
+            {% endif %}
+            <label for="log-search">Search this table</label>
+            <input type="search" id="log-search" name="q" value="{{ term }}"
+              maxlength="{{ search_max_length }}" placeholder="Word, phrase, or IP address">
+            {% if time_column %}
+              <fieldset class="log-period">
+                <legend>Time range · {{ time_zone }} · {{ time_column }}</legend>
+                <label for="log-start">From</label>
+                <input type="datetime-local" id="log-start" name="start" value="{{ date_from }}">
+                <label for="log-end">Before</label>
+                <input type="datetime-local" id="log-end" name="end" value="{{ date_before }}">
+              </fieldset>
+            {% endif %}
+            <button class="button" type="submit">Search</button>
+            <button class="button" type="submit" name="download" value="csv">Download CSV</button>
+            {% if view or term or date_from or date_before %}
+              <a class="button" href="{{ url_for('index', schema=selected[0], table=selected[1]) }}">Clear</a>
+            {% endif %}
+          </form>
+          <div class="panel">
+            <div class="scroll" tabindex="0" role="region" aria-label="{{ selected[1] }} rows">
+              <table>
+                <thead><tr>
+                  {% for column in columns %}<th scope="col">{{ {'logged_at':'Logged','sender':'Sender','recipients':'Recipients','external':'Origin','files':'Attachments','id':'ID'}[column] if mail else column }}</th>{% endfor %}
+                </tr></thead>
+                <tbody>
+                  {% for record in records %}
+                    <tr>{% for value in record %}
+                      <td>
+                        {% if mail and columns[loop.index0] == 'files' %}
+                          {% for file in value %}
+                            <div><bdi>{{ file.name }}</bdi> · {{ file.mime }} · {{ "{:,}".format(file.bytes) }} bytes</div>
+                          {% else %}No attachments{% endfor %}
+                        {% elif mail and columns[loop.index0] == 'external' %}
+                          {{ 'External' if value else 'Internal' }}
+                        {% elif value is none %}<span class="null">NULL</span>
+                        {% else %}{{ value|cell }}{% endif %}
+                      </td>
+                    {% endfor %}</tr>
+                  {% else %}
+                    <tr><td class="empty" colspan="{{ columns|length or 1 }}">{{ 'No matching rows on this page.' if view or term or date_from or date_before else 'No rows on this page.' }}</td></tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+            <nav class="pagination" aria-label="Row pages">
+              <span>{% if records %}Rows {{ first_row }}–{{ first_row + records|length - 1 }}{% else %}Page {{ page }}{% endif %}</span>
+              {% if page > 1 %}<a class="button" href="{{ url_for('index', schema=selected[0], table=selected[1], page=page-1, q=term or none, start=date_from or none, end=date_before or none, view=view or none) }}">Previous</a>{% endif %}
+              {% if has_next %}<a class="button" href="{{ url_for('index', schema=selected[0], table=selected[1], page=page+1, q=term or none, start=date_from or none, end=date_before or none, view=view or none) }}">Next</a>{% endif %}
+            </nav>
+          </div>
+        {% else %}
+          <p>No columns to display.</p>
+        {% endif %}
+      {% else %}
+        <h1>No readable tables</h1>
+        <p>Ask your administrator to grant the browser account access to the tables you need.</p>
+      {% endif %}
+    </main>
+  </div>
+</body>
+</html>

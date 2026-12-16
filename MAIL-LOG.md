@@ -1,30 +1,76 @@
-# Endy Log for Thunderbird 140+
+# Mail logs in the Endy portal
 
-## Install the server
+The existing Linux Endy Log Browser handles sign-in. The upload service needs no dashboard password or nginx.
 
-Use the Linux Endy PostgreSQL installation in ingestion/README.md. For a new installation run `bash ingestion/install-endy.sh` first with a running PostgreSQL server. From this checkout run the following as the Endy service user. Keep the same ENDY_PREFIX and LOG_DATABASE_URL overrides if used.
+## Install on 10.10.10.10
+
+Run as the original Endy service user from MAIL_agents. Reuse ENDY_PREFIX and LOG_DATABASE_URL if your installation overrides the defaults.
 
 ```bash
 bash ingestion/install-mail-log.sh
-export ENDY_DOMAINS="company.example,branch.company.example"
-export ENDY_KEYLESS=1
-export ENDY_READ_KEY="$(openssl rand -hex 32)"
-"${ENDY_PREFIX:-$HOME/.local}/bin/endy-mail-log"
+mkdir -p ~/.config/endy
+nano ~/.config/endy/mail-log.env
 ```
 
-Replace the example domains. Save the viewer password securely and supply it through a protected service environment on restart. The launcher creates public.endy_mail_log automatically. The service defaults to requiring ENDY_WRITE_KEY for older deployments. The fixed 1.2 client requires ENDY_KEYLESS=1 and sends no upload credentials.
+Replace these examples with your actual settings.
 
-## Publish only the upload endpoint
+```ini
+ENDY_DOMAINS=company.example
+ENDY_CLIENT_NETWORKS=10.10.10.0/24
+ENDY_CERT=/etc/endy/mail.crt
+ENDY_TLS_KEY=/etc/endy/mail.key
+```
 
-1. On 10.10.10.10 keep Waitress on 127.0.0.1:8290. Install nginx and use [endy-mail.conf](ingestion/mail_log/endy-mail.conf) in its http context. Bind nginx to the specified LAN IP only. Replace the documentation subnet with your managed workstation addresses. Restrict inbound TCP 8290 to those clients in the firewall too.
-2. Install a server certificate with **IP subject alternative name 10.10.10.10** and its private key at the configured paths. Deploy the issuing CA to Thunderbird's trust store. Run `sudo nginx -t && sudo systemctl reload nginx`. There is no HTTP fallback. Any allowed client can submit forged events, so keep this endpoint private.
-3. Open http://127.0.0.1:8290/log locally on the server as **endy** with ENDY_READ_KEY. The Web Forms link defaults to this local URL. For remote viewing publish /log separately through an access-controlled HTTPS proxy forwarding Authorization and set MailLogUrl in EndyFro.Portal/Web.config. The ingestion listener deliberately excludes /log.
+Domains classify From addresses. Networks restrict uploads by direct client IP. Both accept comma-separated lists. Configure the firewall for the same networks. Allowed clients can fabricate events. Use a trusted TLS certificate chain with IP SAN 10.10.10.10 and a private key readable only by the service account and administrators. Ensure Thunderbird trusts the issuing CA. Free the LAN port from any previous proxy first.
+
+```bash
+chmod 600 ~/.config/endy/mail-log.env
+sudo tee /etc/systemd/system/endy-mail-log.service >/dev/null <<EOF
+[Unit]
+Description=Endy mail receiver
+After=network-online.target postgresql.service
+Wants=network-online.target
+[Service]
+User=$(whoami)
+EnvironmentFile=$HOME/.config/endy/mail-log.env
+ExecStart=${ENDY_PREFIX:-$HOME/.local}/bin/endy-mail-log
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl daemon-reload
+sudo systemctl enable endy-mail-log
+sudo systemctl restart endy-mail-log
+sudo journalctl -u endy-mail-log -n 20
+```
+
+## Enable Mail logs in the existing portal
+
+The receiver creates public.endy_mail_log at startup. In the database used by BROWSER_DATABASE_URL run as table owner, replacing endy_reader with the portal database role. All authenticated portal users sharing this role can then see mail metadata.
+
+```sql
+GRANT USAGE ON SCHEMA public TO endy_reader;
+GRANT SELECT ON public.endy_mail_log TO endy_reader;
+```
+
+Apply only the portal changes. The patch targets TEA-GD/Endy_Fro add-archive-browser commit 30fceb4 and the same browser on add-windows-analyser. Adjust paths as needed.
+
+```bash
+cd ~/Endy_Fro
+git apply --check ~/MAIL_agents/downloads/Endy-portal.patch &&
+git apply ~/MAIL_agents/downloads/Endy-portal.patch
+```
+
+Restart the existing browser process with its current service manager and credentials. If the check fails, compare your installed browser with the browser directory in MAIL_agents before merging. The unpatched browser can already show raw endy_mail_log rows after the grant.
+
+Open **Endy Log Browser → Tables → public → Mail logs**. Use Show to filter by external sender or attachment, then Search. The relative URL is `/?schema=public&table=endy_mail_log`. CSV preserves files as JSON. For the optional Windows demo set MailLogUrl to the full portal URL in Web.config.
 
 ## Connect Thunderbird
 
 1. Install [Endy-Mail-Log.xpi](downloads/Endy-Mail-Log.xpi?raw=true) using the Add-ons and Themes gear menu or your approved deployment policy. Rebuild with `(cd thunderbird && zip ../Endy-Mail-Log.xpi manifest.json background.js)` into a fresh archive.
 2. Reporting starts automatically for the Thunderbird profile's default account. No preferences or enable button are required. Verify that the default mailbox is authorized before installation, including on upgrades from previously disabled configurations. This follows the profile default even if it is a personal account. It does not identify the Windows login or follow the open folder. With no default, reporting pauses. All uploads go to **https://10.10.10.10:8290/api/mail** and redirects are refused. Drain old queues before upgrading. Version 1.0 reports and credentials are discarded on upgrade. Version 1.1 retries remain scoped to their original account.
-3. Receive a test message from an outside address and another from an internal address with two files. Refresh Log. Check External senders and With attachments. An internal message without files should not appear. Check a second account produces no reports.
+3. Receive a test message from an outside address and another from an internal address with two files. Refresh Mail logs. Check External senders and With attachments. An internal message without files should not appear. Check a second account produces no reports.
 
 ## Scope and handling
 
@@ -36,4 +82,4 @@ Uploads retry every five minutes with the same event ID. Queued reports remain i
 
 ## Developer checks
 
-Run `node tests/mail.js` with Node 22+ for simulated extension events. With Flask, psycopg[binary] and pgserver installed run `PYTHONPATH=. python tests/mail_log.py` for isolated PostgreSQL tests.
+Run `node tests/mail.js` with Node 22+ for simulated extension events. With Flask, psycopg[binary] and pgserver installed run `PYTHONPATH=.:browser python tests/mail_log.py` for isolated PostgreSQL tests.

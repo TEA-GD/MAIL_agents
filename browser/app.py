@@ -1,0 +1,552 @@
+"""Read-only browser for the tables accessible to a PostgreSQL role."""
+
+import csv
+import hmac
+import json
+import os
+import select
+import subprocess
+import sqlite3
+from datetime import date, datetime, timedelta, timezone
+from io import TextIOWrapper
+from tempfile import SpooledTemporaryFile
+
+import psycopg
+from flask import Flask, Response, abort, redirect, render_template, request, send_file, url_for
+from psycopg import sql
+from itsdangerous import BadData, URLSafeTimedSerializer
+from werkzeug.security import check_password_hash
+from werkzeug.utils import secure_filename
+
+from parser_schedules import INTERVALS, PARSERS, schedule_db
+from operations import ENDY_UNITS, MONITORED_UNITS, database_status, folder_sizes, format_bytes, host_status, restart_unit, service_status
+
+
+PAGE_SIZE = 50
+SEARCH_MAX_LENGTH = 200
+TIME_COLUMNS = ("occurred_at", "received_at", "forwarded_at")
+DATE_TIME_FORMAT = "%Y-%m-%dT%H:%M"
+CATALOG = """
+SELECT n.nspname, c.relname, c.oid
+FROM pg_catalog.pg_class AS c
+JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('r', 'p')
+  AND n.nspname <> 'information_schema'
+  AND left(n.nspname, 3) <> 'pg_'
+  AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')
+  AND pg_catalog.has_table_privilege(c.oid, 'SELECT')
+ORDER BY n.nspname, c.relname
+"""
+VISIBLE_COLUMNS = """
+SELECT attname, atttypid = 'timestamptz'::regtype
+FROM pg_catalog.pg_attribute
+WHERE attrelid = %s AND attnum > 0 AND NOT attisdropped
+  AND attname NOT IN ('raw_line', 'details', 'record_hash')
+ORDER BY attnum
+"""
+PRIMARY_KEY = """
+SELECT a.attname
+FROM pg_catalog.pg_index AS i
+CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, position)
+JOIN pg_catalog.pg_attribute AS a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+WHERE i.indrelid = %s AND i.indisprimary AND k.position <= i.indnkeyatts
+ORDER BY k.position
+"""
+
+
+def format_cell(value):
+    if isinstance(value, (dict, list, bool)):
+        return json.dumps(value, ensure_ascii=False)
+    return value
+
+
+def csv_cell(value):
+    value = format_cell(value)
+    # Spreadsheet programs can evaluate attacker-controlled log text as a formula.
+    if isinstance(value, str) and (
+        value.lstrip().startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠"))
+        or value.startswith(("\t", "\r", "\n"))
+    ):
+        return "'" + value
+    return value
+
+
+def csv_download(connection, query, params, columns, filename):
+    output = SpooledTemporaryFile(max_size=2 * 1024 * 1024, mode="w+b")
+    try:
+        text = TextIOWrapper(output, encoding="utf-8-sig", newline="")
+        try:
+            writer = csv.writer(text)
+            writer.writerow(csv_cell(name) for name in columns)
+            with connection.cursor(name="endy_csv_export") as rows:
+                rows.execute(query, params)
+                for row in rows:
+                    writer.writerow(csv_cell(value) for value in row)
+        finally:
+            text.detach()
+        output.seek(0)
+        return send_file(output, mimetype="text/csv", as_attachment=True, download_name=filename)
+    except BaseException:
+        output.close()
+        raise
+
+
+ARCHIVE_COMMAND = ["/usr/bin/sudo", "-n", "/usr/local/sbin/endy-archive-admin"]
+
+
+def archive_request(payload):
+    result = subprocess.run(
+        ARCHIVE_COMMAND,
+        input=json.dumps(payload), text=True, capture_output=True, timeout=12, check=True,
+    )
+    return json.loads(result.stdout)
+
+
+def stream_archive(key):
+    process = subprocess.Popen(
+        ARCHIVE_COMMAND, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )
+
+    def close():
+        process.stdout.close()
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+    try:
+        with process.stdin as payload:
+            payload.write(json.dumps({"action": "download", "file": key}).encode("ascii"))
+        if not select.select([process.stdout], [], [], 12)[0]:
+            raise TimeoutError("Archive helper did not respond")
+        size = json.loads(process.stdout.readline(128))["size"]
+        if type(size) is not int or size < 0:
+            raise ValueError("Invalid archive length")
+        response = Response(iter(lambda: process.stdout.read(256 * 1024), b""),
+                            mimetype="application/octet-stream")
+        response.content_length = size
+        response.headers.set("Content-Disposition", "attachment", filename=secure_filename(key[2]))
+        response.call_on_close(close)
+        return response
+    except BaseException:
+        close()
+        raise
+
+
+def create_app():
+    app = Flask(__name__)
+    database_url = os.environ["BROWSER_DATABASE_URL"]
+    username = os.environ["BROWSER_USERNAME"]
+    password_hash = os.environ["BROWSER_PASSWORD_HASH"]
+    if not username or not password_hash:
+        raise ValueError("Set BROWSER_USERNAME and BROWSER_PASSWORD_HASH")
+
+    admin = os.getenv("BROWSER_ADMIN_USERNAME")
+    admin_hash = os.getenv("BROWSER_ADMIN_PASSWORD_HASH")
+    enabled = set(os.getenv("BROWSER_RESTART_UNITS", "").split())
+    parser_state = os.getenv("BROWSER_PARSER_STATE")
+    archive_admin = os.getenv("BROWSER_ARCHIVE_ADMIN") == "1"
+    if bool(admin) != bool(admin_hash) or admin == username:
+        raise ValueError("Configure a separate admin username and password hash together")
+    if not enabled.issubset(ENDY_UNITS) or (enabled and not admin):
+        raise ValueError("Restart controls require an admin and allowlisted Endy service units")
+    tokens = URLSafeTimedSerializer(admin_hash, salt="endy-service-restart") if admin_hash else None
+
+    @app.before_request
+    def authenticate():
+        if request.endpoint == "static":
+            return None
+        auth = request.authorization
+        admin_route = request.endpoint in {
+            "admin_operations", "restart", "update_schedule", "run_all_parsers", "archive_files", "archive_preview",
+            "archive_download",
+        }
+        if auth and auth.type == "basic":
+            supplied_name = (auth.username or "").encode()
+            if admin and hmac.compare_digest(supplied_name, admin.encode()):
+                if check_password_hash(admin_hash, auth.password or ""):
+                    return None
+            if (
+                not admin_route and hmac.compare_digest(supplied_name, username.encode())
+                and check_password_hash(password_hash, auth.password or "")
+            ):
+                return None
+        realm = "Endy Operations Admin" if admin_route else "Endy Log Browser"
+        return Response(
+            "Sign in to Endy.", 401,
+            {"WWW-Authenticate": f'Basic realm="{realm}", charset="UTF-8"'},
+        )
+
+    @app.after_request
+    def protect(response):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; style-src 'self'; img-src 'self'; "
+            "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    app.add_template_filter(format_cell, "cell")
+    app.add_template_filter(format_bytes, "disk_size")
+
+    @app.get("/")
+    def index():
+        view = request.args.get("view", "")
+        schema = request.args.get("schema")
+        table = request.args.get("table")
+        term = request.args.get("q", "").strip()
+        date_from = request.args.get("start", "")
+        date_before = request.args.get("end", "")
+        download = request.args.get("download") == "csv"
+        try:
+            start = datetime.strptime(date_from, DATE_TIME_FORMAT) if date_from else None
+            end = datetime.strptime(date_before, DATE_TIME_FORMAT) if date_before else None
+        except ValueError:
+            abort(400, "Enter a valid start and end date and time.")
+        if start and end and start >= end:
+            abort(400, "The end time must be later than the start time.")
+        if len(term) > SEARCH_MAX_LENGTH or "\x00" in term:
+            abort(400)
+        try:
+            page = int(request.args.get("page", "1"))
+        except ValueError:
+            abort(400)
+        if page < 1 or page > 1_000_000 or (schema is None) != (table is None):
+            abort(400)
+
+        with psycopg.connect(database_url, connect_timeout=5) as connection:
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            connection.execute("SET LOCAL statement_timeout = '5s'")
+            connection.execute("SET LOCAL search_path = pg_catalog")
+            tables = connection.execute(CATALOG).fetchall()
+            database = connection.info.dbname
+            selected = next((entry for entry in tables if entry[:2] == (schema, table)), None)
+            if table is not None and selected is None:
+                abort(404)
+            if selected is None and tables:
+                selected = tables[0]
+
+            records = []
+            columns = []
+            time_column = None
+            time_zone = None
+            if selected:
+                schema, table, oid = selected
+                column_types = dict(connection.execute(VISIBLE_COLUMNS, (oid,)))
+                columns = list(column_types)
+                time_column = next((name for name in TIME_COLUMNS if column_types.get(name)), None)
+                mail = (schema, table) == ("public", "endy_mail_log")
+                if mail:
+                    time_column = "logged_at"
+                    columns = ["logged_at", "sender", "recipients", "external", "files", "id"]
+                if time_column:
+                    time_zone = connection.execute("SHOW TimeZone").fetchone()[0]
+                elif start or end:
+                    abort(400, "This table has no supported timestamp column.")
+                if (schema, table) == ("public", "ksc_events") and "endpoint_name" in columns:
+                    identity = ["Пользователь", "Домен", "Имя пользователя", "Статус пользователя"]
+                    adjacent = [name for name in identity if name in columns]
+                    columns = [name for name in columns if name not in adjacent]
+                    position = columns.index("endpoint_name") + 1
+                    columns[position:position] = adjacent
+                    if "message" in columns:
+                        columns.remove("message")
+                        columns.append("message")
+                if columns:
+                    key = connection.execute(PRIMARY_KEY, (oid,)).fetchall()
+                    order = sql.SQL(", ").join(
+                        sql.SQL("t.{} DESC").format(sql.Identifier(name)) for (name,) in key
+                    ) if key else sql.SQL("t.tableoid, t.ctid")
+                    identifiers = [sql.Identifier("t", name) for name in columns]
+                    projection = sql.SQL(", ").join(identifiers)
+                    filters = []
+                    if mail and view == "external":
+                        filters.append(sql.SQL("t.external"))
+                    if mail and view == "files":
+                        filters.append(sql.SQL("jsonb_array_length(t.files) > 0"))
+                    params = {}
+                    if term:
+                        matches = sql.SQL(" OR ").join(
+                            sql.SQL("strpos(lower({}::text COLLATE \"default\"), lower(%(term)s)) > 0")
+                            .format(identifier)
+                            for identifier in identifiers
+                        )
+                        filters.append(sql.SQL("({})").format(matches))
+                        params["term"] = term
+                    if time_column:
+                        timestamp = sql.Identifier("t", time_column)
+                        if start:
+                            filters.append(sql.SQL("{} >= %(start)s::timestamptz").format(timestamp))
+                            params["start"] = start
+                        if end:
+                            filters.append(sql.SQL("{} < %(end)s::timestamptz").format(timestamp))
+                            params["end"] = end
+                    conditions = sql.SQL(" WHERE ") + sql.SQL(" AND ").join(filters) if filters else sql.SQL("")
+                    query = sql.SQL("SELECT {} FROM {} AS t{} ORDER BY {}").format(
+                        projection, sql.Identifier(schema, table), conditions, order,
+                    )
+                    if download:
+                        filename = secure_filename(f"{schema}.{table}") or "endy-logs"
+                        return csv_download(connection, query, params, columns, filename + ".csv")
+                    records = connection.execute(
+                        query + sql.SQL(" LIMIT %(limit)s OFFSET %(offset)s"),
+                        {**params, "limit": PAGE_SIZE + 1, "offset": (page - 1) * PAGE_SIZE},
+                    ).fetchall()
+
+        if (start or end) and not time_column:
+            abort(400, "This table has no supported timestamp column.")
+
+        if download:
+            abort(404, "No columns available to export.")
+
+        return render_template(
+            "index.html", database=database, tables=tables, selected=selected,
+            columns=columns, records=records[:PAGE_SIZE], page=page,
+            first_row=(page - 1) * PAGE_SIZE + 1,
+            has_next=len(records) > PAGE_SIZE, error=None,
+            term=term, search_max_length=SEARCH_MAX_LENGTH,
+            time_column=time_column, time_zone=time_zone, date_from=date_from, date_before=date_before,
+        )
+
+    def dashboard(admin_page=False, notice=None, status=200):
+        try:
+            database = database_status(database_url)
+        except psycopg.Error as error:
+            app.logger.warning("Operations database request failed (%s)",
+                               error.sqlstate or type(error).__name__)
+            database = None
+        units = service_status()
+        restart_tokens = {
+            unit: tokens.dumps(unit) for unit in enabled
+            if admin_page and units.get(unit, {}).get("LoadState") == "loaded"
+        }
+        schedules = []
+        schedule_unavailable = False
+        if parser_state:
+            try:
+                with schedule_db(parser_state) as state:
+                    for row in state.execute("SELECT * FROM schedules ORDER BY module"):
+                        if row["module"] not in PARSERS:
+                            continue
+                        schedule = dict(row)
+                        if row["finished"]:
+                            schedule["finished"] = datetime.fromtimestamp(row["finished"], timezone.utc)
+                        if admin_page:
+                            schedule["token"] = tokens.dumps(["schedule", row["module"]])
+                        schedules.append(schedule)
+            except (sqlite3.Error, OverflowError, ValueError):
+                schedule_unavailable = True
+                app.logger.warning("Parser schedule state unavailable")
+        return render_template(
+            "operations.html", host=host_status(), database=database, folders=folder_sizes(),
+            units=units, monitored=MONITORED_UNITS, restart_tokens=restart_tokens,
+            admin_configured=bool(admin), admin_page=admin_page, notice=notice,
+            archive_admin=archive_admin,
+            live=request.args.get("live") == "1",
+            schedules=schedules, parser_labels=PARSERS, intervals=INTERVALS,
+            schedule_unavailable=schedule_unavailable,
+            run_all_token=tokens.dumps(["schedule", "all"]) if admin_page and schedules
+            and not schedule_unavailable else None,
+        ), status
+
+    @app.get("/operations")
+    def operations():
+        return dashboard()
+
+    @app.get("/operations/admin")
+    def admin_operations():
+        return dashboard(admin_page=True)
+
+    @app.route("/operations/admin/archives", methods=["GET", "POST"])
+    def archive_files():
+        if not archive_admin:
+            abort(404)
+        page = request.args.get("page", 1, type=int)
+        if not 1 <= page <= 100000:
+            abort(400)
+        query = request.args.get("q", "").strip()
+        if len(query) > SEARCH_MAX_LENGTH:
+            abort(400, "Archive search is limited to 200 characters.")
+        source = request.args.get("source") or None
+        day = request.args.get("day") or None
+        if day:
+            try:
+                day = date.fromisoformat(day).isoformat()
+            except ValueError:
+                abort(400, "Choose a valid UTC date.")
+        results = []
+        try:
+            if request.method == "POST":
+                selections = request.form.getlist("file")
+                if request.form.get("confirm") != "yes" or not 1 <= len(selections) <= 60:
+                    abort(400, "Select archive files and confirm permanent deletion.")
+                try:
+                    signed = [tokens.loads(value, max_age=600) for value in dict.fromkeys(selections)]
+                except BadData:
+                    abort(403, "Reload the archive list and select the files again.")
+                if any(not isinstance(item, list) or len(item) != 2 or item[0] != "archive"
+                       for item in signed):
+                    abort(403)
+                app.logger.warning("Archive deletion requested by %r for %d files", admin, len(signed))
+                results = archive_request({"action": "delete", "files": [item[1] for item in signed]})["results"]
+                for row in results:
+                    app.logger.warning("Archive deletion by %r: %s/%s/%s: %s", admin,
+                                       row["source"], row["agent"], row["filename"], row["status"])
+                page = 1
+            inventory = archive_request({
+                "action": "list", "page": page, "source": source, "date": day, "query": query,
+            })
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
+            app.logger.warning("Archive helper request failed (%s)", type(error).__name__)
+            return render_template(
+                "archives.html", files=[], page=page, has_next=False, results=results,
+                error="Archive service is unavailable. If you submitted a deletion, reload to check the remaining files.",
+            ), 503
+
+        files = inventory["files"]
+        for archive in files:
+            if archive.get("deletable"):
+                archive["token"] = tokens.dumps(["archive", archive["key"]])
+            if archive.get("previewable"):
+                archive["preview_token"] = tokens.dumps(["archive-preview", archive["key"]])
+            if archive.get("downloadable"):
+                archive["download_token"] = tokens.dumps(["archive-download", archive["key"]])
+        return render_template(
+            "archives.html", files=files, page=page, has_next=inventory["has_next"],
+            results=results, error=None, sources=inventory.get("sources", ()),
+            source=source, day=day, q=query, yesterday=(datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat(),
+        )
+
+    @app.get("/operations/admin/archives/download")
+    def archive_download():
+        if not archive_admin:
+            abort(404)
+        try:
+            reference = tokens.loads(request.args.get("file", ""), max_age=600)
+        except BadData:
+            abort(403, "Reload the archive list and select the file again.")
+        if not isinstance(reference, list) or len(reference) != 2 or reference[0] != "archive-download":
+            abort(403)
+        try:
+            return stream_archive(reference[1])
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
+            app.logger.warning("Archive download failed (%s)", type(error).__name__)
+            abort(503, "Could not download this archive. Reload the file list and try again.")
+
+    @app.get("/operations/admin/archives/view")
+    def archive_preview():
+        if not archive_admin:
+            abort(404)
+        try:
+            reference = tokens.loads(request.args.get("file", ""), max_age=600)
+        except BadData:
+            abort(403, "Reload the archive list and open the file again.")
+        if not isinstance(reference, list) or len(reference) != 2 or reference[0] != "archive-preview":
+            abort(403)
+        try:
+            preview = archive_request({"action": "preview", "file": reference[1]})
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            app.logger.warning("Archive preview failed (%s)", type(error).__name__)
+            preview = {"error": "The archive preview is unavailable."}
+        return render_template(
+            "archive_preview.html", preview=preview,
+            source=request.args.get("source"), day=request.args.get("day"), q=request.args.get("q"),
+            page=request.args.get("page", 1, type=int),
+        ), 503 if preview.get("error") else 200
+
+    @app.post("/operations/admin/run-all-parsers")
+    def run_all_parsers():
+        if not parser_state:
+            abort(404)
+        try:
+            action_token = tokens.loads(request.form.get("token", ""), max_age=300)
+        except BadData:
+            abort(403)
+        if action_token != ["schedule", "all"]:
+            abort(403)
+
+        try:
+            with schedule_db(parser_state) as state:
+                placeholders = ", ".join("?" for _ in PARSERS)
+                queued = state.execute(
+                    f"UPDATE schedules SET requested = requested + 1 WHERE module IN ({placeholders})",
+                    tuple(PARSERS),
+                ).rowcount
+        except sqlite3.Error:
+            return dashboard(True, "Could not queue the parsers.", 503)
+        if not queued:
+            return dashboard(True, "No parsers are configured.", 409)
+        app.logger.warning("Manual run requested by %r for %d configured parsers", admin, queued)
+        return redirect(url_for("admin_operations"), code=303)
+
+    @app.post("/operations/admin/schedules/<module>")
+    def update_schedule(module):
+        if not parser_state or module not in PARSERS:
+            abort(404)
+        try:
+            action_token = tokens.loads(request.form.get("token", ""), max_age=300)
+        except BadData:
+            abort(403)
+        if action_token != ["schedule", module]:
+            abort(403)
+        action = request.form.get("action")
+        try:
+            with schedule_db(parser_state) as state:
+                if action == "run":
+                    result = state.execute("""
+                        UPDATE schedules SET requested = requested + 1 WHERE module = ?
+                    """, (module,))
+                elif action == "save":
+                    try:
+                        minutes = int(request.form.get("minutes", ""))
+                    except ValueError:
+                        abort(400)
+                    if minutes not in INTERVALS:
+                        abort(400)
+                    result = state.execute("UPDATE schedules SET minutes = ? WHERE module = ?",
+                                           (minutes, module))
+                else:
+                    abort(400)
+                if result.rowcount != 1:
+                    abort(404)
+        except sqlite3.Error:
+            return dashboard(True, "Could not save the parser schedule.", 503)
+        app.logger.warning("Parser schedule action %s by %r for %s", action, admin, module)
+        return redirect(url_for("admin_operations"), code=303)
+
+    @app.post("/operations/admin/restart/<unit>")
+    def restart(unit):
+        if unit not in enabled:
+            abort(404)
+        try:
+            requested_unit = tokens.loads(request.form.get("token", ""), max_age=300)
+        except BadData:
+            abort(403)
+        if unit != requested_unit:
+            abort(403)
+        if service_status().get(unit, {}).get("LoadState") != "loaded":
+            return dashboard(True, f"{unit} is unavailable.", 409)
+        app.logger.warning("Endy restart requested by %r for %s", admin, unit)
+        try:
+            result = restart_unit(unit)
+        except OSError:
+            result = None
+        except subprocess.TimeoutExpired:
+            app.logger.warning("Endy restart for %s timed out", unit)
+            return dashboard(True, f"Restart result unknown for {unit}. Check service status.", 504)
+        app.logger.warning("Endy restart for %s returned %s", unit, result)
+        if result == 0:
+            return dashboard(True, f"Restarted {unit}.")
+        return dashboard(True, f"Could not restart {unit}. Check the service journal and sudo rule.", 502)
+
+    @app.errorhandler(psycopg.Error)
+    def database_error(error):
+        app.logger.warning("Database request failed (%s)", error.sqlstate or type(error).__name__)
+        return render_template(
+            "index.html", database=None, tables=[], selected=None, records=[],
+            error="The database request failed. Try again or contact your administrator.",
+        ), 503
+
+    return app

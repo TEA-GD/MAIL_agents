@@ -12,49 +12,95 @@ index 059fce1..c96d3df 100644
          <h1>Incident queue</h1>
          <form id="PortalForm" runat="server">
 diff --git a/EndyFro.Portal/Web.config b/EndyFro.Portal/Web.config
-index b22f2e3..9751b3a 100644
+index b22f2e3..efab220 100644
 --- a/EndyFro.Portal/Web.config
 +++ b/EndyFro.Portal/Web.config
 @@ -1,5 +1,6 @@
  <?xml version="1.0" encoding="utf-8"?>
  <configuration>
-+  <appSettings><add key="MailLogUrl" value="http://127.0.0.1:8290/log" /></appSettings>
++  <appSettings><add key="MailLogUrl" value="/?schema=public&amp;table=endy_mail_log" /></appSettings>
    <connectionStrings>
      <add name="Incidents" providerName="System.Data.SqlClient"
           connectionString="Data Source=(LocalDB)\MSSQLLocalDB;Initial Catalog=EndyFroDemo;Integrated Security=True" />
 diff --git a/MAIL-LOG.md b/MAIL-LOG.md
 new file mode 100644
-index 0000000..cfa261d
+index 0000000..3e29512
 --- /dev/null
 +++ b/MAIL-LOG.md
-@@ -0,0 +1,39 @@
-+# Endy Log for Thunderbird 140+
+@@ -0,0 +1,85 @@
++# Mail logs in the Endy portal
 +
-+## Install the server
++The existing Linux Endy Log Browser handles sign-in. The upload service needs no dashboard password or nginx.
 +
-+Use the Linux Endy PostgreSQL installation in ingestion/README.md. For a new installation run `bash ingestion/install-endy.sh` first with a running PostgreSQL server. From this checkout run the following as the Endy service user. Keep the same ENDY_PREFIX and LOG_DATABASE_URL overrides if used.
++## Install on 10.10.10.10
++
++Run as the original Endy service user from MAIL_agents. Reuse ENDY_PREFIX and LOG_DATABASE_URL if your installation overrides the defaults.
 +
 +```bash
 +bash ingestion/install-mail-log.sh
-+export ENDY_DOMAINS="company.example,branch.company.example"
-+export ENDY_KEYLESS=1
-+export ENDY_READ_KEY="$(openssl rand -hex 32)"
-+"${ENDY_PREFIX:-$HOME/.local}/bin/endy-mail-log"
++mkdir -p ~/.config/endy
++nano ~/.config/endy/mail-log.env
 +```
 +
-+Replace the example domains. Save the viewer password securely and supply it through a protected service environment on restart. The launcher creates public.endy_mail_log automatically. The service defaults to requiring ENDY_WRITE_KEY for older deployments. The fixed 1.2 client requires ENDY_KEYLESS=1 and sends no upload credentials.
++Replace these examples with your actual settings.
 +
-+## Publish only the upload endpoint
++```ini
++ENDY_DOMAINS=company.example
++ENDY_CLIENT_NETWORKS=10.10.10.0/24
++ENDY_CERT=/etc/endy/mail.crt
++ENDY_TLS_KEY=/etc/endy/mail.key
++```
 +
-+1. On 10.10.10.10 keep Waitress on 127.0.0.1:8290. Install nginx and use [endy-mail.conf](ingestion/mail_log/endy-mail.conf) in its http context. Bind nginx to the specified LAN IP only. Replace the documentation subnet with your managed workstation addresses. Restrict inbound TCP 8290 to those clients in the firewall too.
-+2. Install a server certificate with **IP subject alternative name 10.10.10.10** and its private key at the configured paths. Deploy the issuing CA to Thunderbird's trust store. Run `sudo nginx -t && sudo systemctl reload nginx`. There is no HTTP fallback. Any allowed client can submit forged events, so keep this endpoint private.
-+3. Open http://127.0.0.1:8290/log locally on the server as **endy** with ENDY_READ_KEY. The Web Forms link defaults to this local URL. For remote viewing publish /log separately through an access-controlled HTTPS proxy forwarding Authorization and set MailLogUrl in EndyFro.Portal/Web.config. The ingestion listener deliberately excludes /log.
++Domains classify From addresses. Networks restrict uploads by direct client IP. Both accept comma-separated lists. Configure the firewall for the same networks. Allowed clients can fabricate events. Use a trusted TLS certificate chain with IP SAN 10.10.10.10 and a private key readable only by the service account and administrators. Ensure Thunderbird trusts the issuing CA. Free the LAN port from any previous proxy first.
++
++```bash
++chmod 600 ~/.config/endy/mail-log.env
++sudo tee /etc/systemd/system/endy-mail-log.service >/dev/null <<EOF
++[Unit]
++Description=Endy mail receiver
++After=network-online.target postgresql.service
++Wants=network-online.target
++[Service]
++User=$(whoami)
++EnvironmentFile=$HOME/.config/endy/mail-log.env
++ExecStart=${ENDY_PREFIX:-$HOME/.local}/bin/endy-mail-log
++Restart=on-failure
++RestartSec=5
++[Install]
++WantedBy=multi-user.target
++EOF
++sudo systemctl daemon-reload
++sudo systemctl enable endy-mail-log
++sudo systemctl restart endy-mail-log
++sudo journalctl -u endy-mail-log -n 20
++```
++
++## Enable Mail logs in the existing portal
++
++The receiver creates public.endy_mail_log at startup. In the database used by BROWSER_DATABASE_URL run as table owner, replacing endy_reader with the portal database role. All authenticated portal users sharing this role can then see mail metadata.
++
++```sql
++GRANT USAGE ON SCHEMA public TO endy_reader;
++GRANT SELECT ON public.endy_mail_log TO endy_reader;
++```
++
++Apply only the portal changes. The patch targets TEA-GD/Endy_Fro add-archive-browser commit 30fceb4 and the same browser on add-windows-analyser. Adjust paths as needed.
++
++```bash
++cd ~/Endy_Fro
++git apply --check ~/MAIL_agents/downloads/Endy-portal.patch &&
++git apply ~/MAIL_agents/downloads/Endy-portal.patch
++```
++
++Restart the existing browser process with its current service manager and credentials. If the check fails, compare your installed browser with the browser directory in MAIL_agents before merging. The unpatched browser can already show raw endy_mail_log rows after the grant.
++
++Open **Endy Log Browser → Tables → public → Mail logs**. Use Show to filter by external sender or attachment, then Search. The relative URL is `/?schema=public&table=endy_mail_log`. CSV preserves files as JSON. For the optional Windows demo set MailLogUrl to the full portal URL in Web.config.
 +
 +## Connect Thunderbird
 +
 +1. Install [Endy-Mail-Log.xpi](downloads/Endy-Mail-Log.xpi?raw=true) using the Add-ons and Themes gear menu or your approved deployment policy. Rebuild with `(cd thunderbird && zip ../Endy-Mail-Log.xpi manifest.json background.js)` into a fresh archive.
 +2. Reporting starts automatically for the Thunderbird profile's default account. No preferences or enable button are required. Verify that the default mailbox is authorized before installation, including on upgrades from previously disabled configurations. This follows the profile default even if it is a personal account. It does not identify the Windows login or follow the open folder. With no default, reporting pauses. All uploads go to **https://10.10.10.10:8290/api/mail** and redirects are refused. Drain old queues before upgrading. Version 1.0 reports and credentials are discarded on upgrade. Version 1.1 retries remain scoped to their original account.
-+3. Receive a test message from an outside address and another from an internal address with two files. Refresh Log. Check External senders and With attachments. An internal message without files should not appear. Check a second account produces no reports.
++3. Receive a test message from an outside address and another from an internal address with two files. Refresh Mail logs. Check External senders and With attachments. An internal message without files should not appear. Check a second account produces no reports.
 +
 +## Scope and handling
 +
@@ -66,9 +112,9 @@ index 0000000..cfa261d
 +
 +## Developer checks
 +
-+Run `node tests/mail.js` with Node 22+ for simulated extension events. With Flask, psycopg[binary] and pgserver installed run `PYTHONPATH=. python tests/mail_log.py` for isolated PostgreSQL tests.
++Run `node tests/mail.js` with Node 22+ for simulated extension events. With Flask, psycopg[binary] and pgserver installed run `PYTHONPATH=.:browser python tests/mail_log.py` for isolated PostgreSQL tests.
 diff --git a/README.md b/README.md
-index 39f8dba..bdf86e7 100644
+index 39f8dba..ba772ae 100644
 --- a/README.md
 +++ b/README.md
 @@ -1,4 +1,11 @@
@@ -76,9 +122,9 @@ index 39f8dba..bdf86e7 100644
 +# MAIL_agents
 +## Endy Mail Log
 +
-+[Installation guide](MAIL-LOG.md) · [Download the Thunderbird 140+ extension](downloads/Endy-Mail-Log.xpi?raw=true) · [Endy integration patch](downloads/Endy-Mail-Log.patch) · [Original source bundle](downloads/Endy-source.zip)
++[Installation guide](MAIL-LOG.md) · [Download the Thunderbird 140+ extension](downloads/Endy-Mail-Log.xpi?raw=true) · [Endy integration patch](downloads/Endy-Mail-Log.patch) · [Source bundle](downloads/Endy-source.zip)
 +
-+The [Thunderbird extension](thunderbird/) reports incoming mail metadata automatically for the default Thunderbird account. The [PostgreSQL Log module](ingestion/mail_log/) displays external messages and mail with attachments. Version 1.2 sends keyless uploads only to https://10.10.10.10:8290/api/mail. Configure the restricted HTTPS listener and viewer password before use.
++The [Thunderbird extension](thunderbird/) reports incoming mail metadata automatically for the default Thunderbird account. The [PostgreSQL Log module](ingestion/mail_log/) displays external messages and mail with attachments. Version 1.2 sends keyless uploads only to https://10.10.10.10:8290/api/mail. Use the existing Endy Log Browser login. See the [portal patch](downloads/Endy-portal.patch) and installation guide.
 +
 +## Endy integration reference
  
@@ -92,20 +138,1770 @@ index 39f8dba..bdf86e7 100644
 +## Log · Thunderbird
 +
 +[Install the Endy Mail Log module and add-on](MAIL-LOG.md) to review incoming external mail and attachments in the Endy PostgreSQL database.
+diff --git a/browser/README.md b/browser/README.md
+new file mode 100644
+index 0000000..280f570
+--- /dev/null
++++ b/browser/README.md
+@@ -0,0 +1,257 @@
++# Endy Log Browser
++
++The browser lists all ordinary and partitioned tables in the configured
++PostgreSQL database for which its database role has schema usage and table-wide
++SELECT. It groups tables by schema and displays 50 rows per page, ordered by
++descending primary key when available. For tables without a primary key, rows
++follow their physical order. Row-level security applies to every query.
++
++Use **Search this table** to find a word, phrase, username, or IP address
++across visible columns. Search is case-insensitive and matches literal text.
++Use the sidebar to apply the same keyword search to a different table.
++Event tables also offer **From** (inclusive) and **Before** (exclusive)
++filters in the database connection's displayed time zone. Either boundary
++can be left blank. The filter uses `occurred_at` when available, falling
++back to `received_at` or `forwarded_at` for tables with those timestamps.
++Use **Download CSV** to export all matching rows from the selected table
++with the current search and time range. The CSV includes the visible
++columns and uses UTF-8 with a byte-order mark for spreadsheet compatibility.
++Values that start like formulas are prefixed with an apostrophe in the file.
++
++## Install on the web server
++
++Use Python 3.10 or newer. From the repository root:
++
++```sh
++python3 -m venv .browser-venv
++.browser-venv/bin/pip install -r browser/requirements.txt
++```
++
++Use a PostgreSQL role with CONNECT on the database, USAGE on the relevant
++schemas, and SELECT on the tables you want available. For example, run these
++statements as the database or table owner, using whichever tables exist:
++
++```sql
++GRANT USAGE ON SCHEMA public TO endy_reader;
++GRANT SELECT ON public."2FA", public.mikrotik_events TO endy_reader;
++```
++
++To share every current table in a specific schema, the owner can grant
++`SELECT ON ALL TABLES IN SCHEMA public` instead. New tables appear when the
++browser role receives the relevant privileges.
++
++If PostgreSQL is on a separate host, its network and authentication rules
++must permit the web server's IP. For a remote PostgreSQL connection, use
++`sslmode=verify-full` with the database server's DNS name and trusted CA.
++
++## Set credentials and start
++
++Set the database connection and web login on the web server. Use a distinct
++web password. The web login is shared by users of this app, and all users of
++that login see the same tables.
++
++```sh
++read -rsp 'PostgreSQL connection string: ' BROWSER_DATABASE_URL && printf '\n'
++export BROWSER_DATABASE_URL
++export BROWSER_USERNAME=endy-viewer
++export BROWSER_PASSWORD_HASH="$(
++  .browser-venv/bin/python -c 'from getpass import getpass; from werkzeug.security import generate_password_hash; print(generate_password_hash(getpass("Web password: ")))'
++)"
++
++.browser-venv/bin/gunicorn --chdir browser --bind 127.0.0.1:8086 \
++  --workers 2 'app:create_app()'
++```
++
++The connection string can be a PostgreSQL URL or libpq connection string,
++for example `host=db.example.internal dbname=endy_logs user=endy_reader sslmode=verify-full`.
++For unattended startup, store the connection settings in a protected service
++environment file readable only by administrators and use the same Gunicorn
++command with absolute paths in your service manager. A PostgreSQL password
++can also be supplied by the service account's protected `.pgpass` file.
++
++## Give users an HTTPS URL
++
++Point your HTTPS reverse proxy at `http://127.0.0.1:8086` and restrict the site
++to the intended LAN or VPN. For instance, inside your existing Nginx HTTPS
++server block for `logs.example.internal`:
++
++```nginx
++location / {
++    proxy_pass http://127.0.0.1:8086;
++    proxy_set_header Host $host;
++    proxy_set_header Authorization $http_authorization;
++}
++```
++
++Use a dedicated hostname and a certificate trusted by the users' browsers.
++Open `https://logs.example.internal/` and enter the configured web login.
++The browser sends database credentials only from the web server to
++PostgreSQL. HTTP Basic authentication requires HTTPS for remote access.
++
++## Monitor the server and collection
++
++Open **Operations** in the web portal or visit `/operations`. The dashboard
++shows the Endy host's uptime, load averages, memory and disk usage, systemd
++services, PostgreSQL database size and connections, and recent events from
++readable Endy tables. Select **Live refresh every 10s** to poll the dashboard.
++The dataset timestamps are the event times on the most recently inserted
++rows. The recent-events feed samples the latest ten rows from each readable
++Endy table. Set `BROWSER_MONITOR_PATH` to the path on the filesystem you
++want to monitor, for example `/var/log`.
++
++The forwarding backlog appears if the browser's PostgreSQL role has schema
++USAGE and SELECT on `endy_analysis.pending`. These privileges also let that
++role read the queued events. Keep them unset if users should only see logs
++from the published event tables.
++
++### View storage usage
++
++The **Storage** section shows the size of the connected PostgreSQL database,
++its largest readable tables (including indexes), and the disk blocks used by
++the local log folders. The defaults are `/var/log/kaspersky`,
++`/var/log/Microti`, and `/var/log/mf2`. To override them, set
++`BROWSER_LOG_FOLDERS` to a colon-separated list of absolute paths in the
++portal's systemd environment file and restart the portal.
++
++Folder measurements are cached for up to about a minute per portal worker.
++A missing, inaccessible, or too-slow folder shows **Unavailable**. The
++portal service account needs permission to list and traverse the directories
++to measure them. It only measures disk usage. On an ACL-capable filesystem,
++grant directory access as needed, for example:
++
++```sh
++sudo setfacl -m u:endy-web:r-x /var/log/kaspersky /var/log/Microti /var/log/mf2
++```
++
++## Enable administrator restarts
++
++Monitoring works with the existing viewer login. To enable service controls,
++add the following settings to `/etc/endy-log-browser.env` and restart the
++portal. Use an individual administrator's username distinct from the viewer
++and a different password. Use HTTPS for remote access.
++
++```ini
++BROWSER_ADMIN_USERNAME=your-admin-login
++BROWSER_ADMIN_PASSWORD_HASH="paste-the-generated-hash-here"
++BROWSER_RESTART_UNITS="endy-analyzer.service"
++```
++
++Generate the hash on the server. The command prompts for the password.
++
++```sh
++/opt/endy-log-browser/.venv/bin/python -c 'from getpass import getpass; from werkzeug.security import generate_password_hash; print(generate_password_hash(getpass("Admin web password: ")))'
++sudoedit /etc/endy-log-browser.env
++```
++
++Use `sudo visudo -f /etc/sudoers.d/endy-log-browser` and add this exact
++command grant if the portal runs as `endy-web` and the analyzer unit exists:
++
++```sudoers
++endy-web ALL=(root) NOPASSWD: /usr/bin/systemctl restart endy-analyzer.service
++```
++
++For a collector installed as its own `endy-collector.service`, add that unit
++name to `BROWSER_RESTART_UNITS` and a separate exact sudo rule for
++`/usr/bin/systemctl restart endy-collector.service`. Keep these units, their
++executables, and their configuration outside the portal account's write
++permissions. Existing rsyslog-managed collectors appear through rsyslog
++status and database activity. Only separately installed Endy units have
++restart controls. The browser does not install those units itself.
++
++```sh
++sudo visudo -c
++sudo systemctl restart endy-log-browser
++sudo journalctl -u endy-log-browser -n 30 --no-pager
++```
++
++Open **Service controls** and sign in with the administrator account. If
++your browser reuses the viewer credentials, open `/operations/admin` in a
++private window. Each restart request and result is recorded in the portal
++service journal.
++
++## Schedule parser imports from the portal
++
++The **Admin options → Parser schedules** section provides an interval and
++a **Get new** button for each configured parser. **Run all parsers** queues
++one import for every configured parser, even if its schedule is off.
++The worker processes the imports one at a time. Saved intervals are kept.
++Schedules start off.
++A worker checks for requests every five seconds and runs one import at a
++time. Intervals run from the completion of the previous import. The first
++run reads the existing archive. Subsequent runs resume from the last
++committed complete line, using the original Endy deduplication keys on
++retries. A trailing line without a newline is picked up after the newline
++arrives. Keep rotated archives available until the worker has read them.
++
++On the Endy server, create a shared state directory. The example assumes
++the portal runs as `endy-web`, and the existing Endy collector and writer run
++as `endy`. Replace `endy` with your actual Endy Linux account.
++
++```sh
++getent group endy-schedule >/dev/null || sudo groupadd --system endy-schedule
++sudo install -d -o endy -g endy-schedule -m 2770 /var/lib/endy-parser
++```
++
++Create `/etc/endy-parser-sources.json` as root, including only parsers whose
++database table is initialized. Use the same source names as the current
++imports or live receivers. The paths are absolute file names or glob
++patterns for uncompressed archives. For example:
++
++```json
++{
++  "KSCeventsparser": {"source": "office-ksc-events", "path": "/var/log/kaspersky/events-*.log"},
++  "mikrotik": {"source": "office-mikrotik", "path": "/var/log/Microti/events.log"}
++}
++```
++
++The worker account needs read access to the source files and write access to
++their PostgreSQL tables. The example below uses a local peer-authenticated
++database with an existing PostgreSQL role matching the Linux account.
++For another database connection, put the existing writer's
++`LOG_DATABASE_URL` into a protected systemd `EnvironmentFile` instead of
++the example `Environment` line.
++
++```sh
++sudo tee /etc/systemd/system/endy-parser-worker.service >/dev/null <<'UNIT'
++[Unit]
++Description=Endy scheduled parser imports
++After=network-online.target postgresql.service
++
++[Service]
++User=endy
++SupplementaryGroups=endy-schedule
++UMask=0007
++Environment="LOG_DATABASE_URL=dbname=endy_logs"
++ExecStart=/opt/endy-log-browser/.venv/bin/python /opt/endy-log-browser/browser/parser_worker.py --config /etc/endy-parser-sources.json --state /var/lib/endy-parser/schedules.db
++Restart=on-failure
++
++[Install]
++WantedBy=multi-user.target
++UNIT
++
++sudo systemctl daemon-reload
++sudo systemctl enable --now endy-parser-worker.service
++sudo systemctl status endy-parser-worker --no-pager
++```
++
++Add `BROWSER_PARSER_STATE=/var/lib/endy-parser/schedules.db` to
++`/etc/endy-log-browser.env`. Give the portal service access to the shared
++state through a systemd drop-in. Its database connection remains read-only.
++
++```sh
++sudo mkdir -p /etc/systemd/system/endy-log-browser.service.d
++sudo tee /etc/systemd/system/endy-log-browser.service.d/parser-schedules.conf >/dev/null <<'UNIT'
++[Service]
++SupplementaryGroups=endy-schedule
++UMask=0007
++UNIT
++sudo systemctl daemon-reload
++sudo systemctl restart endy-log-browser
++```
++
++Open **Admin options**, save an interval or click **Get new**, then refresh
++to see the outcome. Check worker diagnostics with
++`sudo journalctl -u endy-parser-worker -n 40 --no-pager`. If a live receiver
++already imports the same archives, set the schedule to **Off** for that
++source unless you want scheduled replay. A scheduled run using the same
++source name will deduplicate existing records.
+diff --git a/browser/app.py b/browser/app.py
+new file mode 100644
+index 0000000..8e9e047
+--- /dev/null
++++ b/browser/app.py
+@@ -0,0 +1,552 @@
++"""Read-only browser for the tables accessible to a PostgreSQL role."""
++
++import csv
++import hmac
++import json
++import os
++import select
++import subprocess
++import sqlite3
++from datetime import date, datetime, timedelta, timezone
++from io import TextIOWrapper
++from tempfile import SpooledTemporaryFile
++
++import psycopg
++from flask import Flask, Response, abort, redirect, render_template, request, send_file, url_for
++from psycopg import sql
++from itsdangerous import BadData, URLSafeTimedSerializer
++from werkzeug.security import check_password_hash
++from werkzeug.utils import secure_filename
++
++from parser_schedules import INTERVALS, PARSERS, schedule_db
++from operations import ENDY_UNITS, MONITORED_UNITS, database_status, folder_sizes, format_bytes, host_status, restart_unit, service_status
++
++
++PAGE_SIZE = 50
++SEARCH_MAX_LENGTH = 200
++TIME_COLUMNS = ("occurred_at", "received_at", "forwarded_at")
++DATE_TIME_FORMAT = "%Y-%m-%dT%H:%M"
++CATALOG = """
++SELECT n.nspname, c.relname, c.oid
++FROM pg_catalog.pg_class AS c
++JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
++WHERE c.relkind IN ('r', 'p')
++  AND n.nspname <> 'information_schema'
++  AND left(n.nspname, 3) <> 'pg_'
++  AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')
++  AND pg_catalog.has_table_privilege(c.oid, 'SELECT')
++ORDER BY n.nspname, c.relname
++"""
++VISIBLE_COLUMNS = """
++SELECT attname, atttypid = 'timestamptz'::regtype
++FROM pg_catalog.pg_attribute
++WHERE attrelid = %s AND attnum > 0 AND NOT attisdropped
++  AND attname NOT IN ('raw_line', 'details', 'record_hash')
++ORDER BY attnum
++"""
++PRIMARY_KEY = """
++SELECT a.attname
++FROM pg_catalog.pg_index AS i
++CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, position)
++JOIN pg_catalog.pg_attribute AS a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
++WHERE i.indrelid = %s AND i.indisprimary AND k.position <= i.indnkeyatts
++ORDER BY k.position
++"""
++
++
++def format_cell(value):
++    if isinstance(value, (dict, list, bool)):
++        return json.dumps(value, ensure_ascii=False)
++    return value
++
++
++def csv_cell(value):
++    value = format_cell(value)
++    # Spreadsheet programs can evaluate attacker-controlled log text as a formula.
++    if isinstance(value, str) and (
++        value.lstrip().startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠"))
++        or value.startswith(("\t", "\r", "\n"))
++    ):
++        return "'" + value
++    return value
++
++
++def csv_download(connection, query, params, columns, filename):
++    output = SpooledTemporaryFile(max_size=2 * 1024 * 1024, mode="w+b")
++    try:
++        text = TextIOWrapper(output, encoding="utf-8-sig", newline="")
++        try:
++            writer = csv.writer(text)
++            writer.writerow(csv_cell(name) for name in columns)
++            with connection.cursor(name="endy_csv_export") as rows:
++                rows.execute(query, params)
++                for row in rows:
++                    writer.writerow(csv_cell(value) for value in row)
++        finally:
++            text.detach()
++        output.seek(0)
++        return send_file(output, mimetype="text/csv", as_attachment=True, download_name=filename)
++    except BaseException:
++        output.close()
++        raise
++
++
++ARCHIVE_COMMAND = ["/usr/bin/sudo", "-n", "/usr/local/sbin/endy-archive-admin"]
++
++
++def archive_request(payload):
++    result = subprocess.run(
++        ARCHIVE_COMMAND,
++        input=json.dumps(payload), text=True, capture_output=True, timeout=12, check=True,
++    )
++    return json.loads(result.stdout)
++
++
++def stream_archive(key):
++    process = subprocess.Popen(
++        ARCHIVE_COMMAND, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
++    )
++
++    def close():
++        process.stdout.close()
++        try:
++            process.wait(timeout=1)
++        except subprocess.TimeoutExpired:
++            process.kill()
++            process.wait()
++
++    try:
++        with process.stdin as payload:
++            payload.write(json.dumps({"action": "download", "file": key}).encode("ascii"))
++        if not select.select([process.stdout], [], [], 12)[0]:
++            raise TimeoutError("Archive helper did not respond")
++        size = json.loads(process.stdout.readline(128))["size"]
++        if type(size) is not int or size < 0:
++            raise ValueError("Invalid archive length")
++        response = Response(iter(lambda: process.stdout.read(256 * 1024), b""),
++                            mimetype="application/octet-stream")
++        response.content_length = size
++        response.headers.set("Content-Disposition", "attachment", filename=secure_filename(key[2]))
++        response.call_on_close(close)
++        return response
++    except BaseException:
++        close()
++        raise
++
++
++def create_app():
++    app = Flask(__name__)
++    database_url = os.environ["BROWSER_DATABASE_URL"]
++    username = os.environ["BROWSER_USERNAME"]
++    password_hash = os.environ["BROWSER_PASSWORD_HASH"]
++    if not username or not password_hash:
++        raise ValueError("Set BROWSER_USERNAME and BROWSER_PASSWORD_HASH")
++
++    admin = os.getenv("BROWSER_ADMIN_USERNAME")
++    admin_hash = os.getenv("BROWSER_ADMIN_PASSWORD_HASH")
++    enabled = set(os.getenv("BROWSER_RESTART_UNITS", "").split())
++    parser_state = os.getenv("BROWSER_PARSER_STATE")
++    archive_admin = os.getenv("BROWSER_ARCHIVE_ADMIN") == "1"
++    if bool(admin) != bool(admin_hash) or admin == username:
++        raise ValueError("Configure a separate admin username and password hash together")
++    if not enabled.issubset(ENDY_UNITS) or (enabled and not admin):
++        raise ValueError("Restart controls require an admin and allowlisted Endy service units")
++    tokens = URLSafeTimedSerializer(admin_hash, salt="endy-service-restart") if admin_hash else None
++
++    @app.before_request
++    def authenticate():
++        if request.endpoint == "static":
++            return None
++        auth = request.authorization
++        admin_route = request.endpoint in {
++            "admin_operations", "restart", "update_schedule", "run_all_parsers", "archive_files", "archive_preview",
++            "archive_download",
++        }
++        if auth and auth.type == "basic":
++            supplied_name = (auth.username or "").encode()
++            if admin and hmac.compare_digest(supplied_name, admin.encode()):
++                if check_password_hash(admin_hash, auth.password or ""):
++                    return None
++            if (
++                not admin_route and hmac.compare_digest(supplied_name, username.encode())
++                and check_password_hash(password_hash, auth.password or "")
++            ):
++                return None
++        realm = "Endy Operations Admin" if admin_route else "Endy Log Browser"
++        return Response(
++            "Sign in to Endy.", 401,
++            {"WWW-Authenticate": f'Basic realm="{realm}", charset="UTF-8"'},
++        )
++
++    @app.after_request
++    def protect(response):
++        response.headers["Cache-Control"] = "no-store"
++        response.headers["Content-Security-Policy"] = (
++            "default-src 'none'; style-src 'self'; img-src 'self'; "
++            "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
++        )
++        response.headers["X-Content-Type-Options"] = "nosniff"
++        return response
++
++    app.add_template_filter(format_cell, "cell")
++    app.add_template_filter(format_bytes, "disk_size")
++
++    @app.get("/")
++    def index():
++        view = request.args.get("view", "")
++        schema = request.args.get("schema")
++        table = request.args.get("table")
++        term = request.args.get("q", "").strip()
++        date_from = request.args.get("start", "")
++        date_before = request.args.get("end", "")
++        download = request.args.get("download") == "csv"
++        try:
++            start = datetime.strptime(date_from, DATE_TIME_FORMAT) if date_from else None
++            end = datetime.strptime(date_before, DATE_TIME_FORMAT) if date_before else None
++        except ValueError:
++            abort(400, "Enter a valid start and end date and time.")
++        if start and end and start >= end:
++            abort(400, "The end time must be later than the start time.")
++        if len(term) > SEARCH_MAX_LENGTH or "\x00" in term:
++            abort(400)
++        try:
++            page = int(request.args.get("page", "1"))
++        except ValueError:
++            abort(400)
++        if page < 1 or page > 1_000_000 or (schema is None) != (table is None):
++            abort(400)
++
++        with psycopg.connect(database_url, connect_timeout=5) as connection:
++            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
++            connection.execute("SET LOCAL statement_timeout = '5s'")
++            connection.execute("SET LOCAL search_path = pg_catalog")
++            tables = connection.execute(CATALOG).fetchall()
++            database = connection.info.dbname
++            selected = next((entry for entry in tables if entry[:2] == (schema, table)), None)
++            if table is not None and selected is None:
++                abort(404)
++            if selected is None and tables:
++                selected = tables[0]
++
++            records = []
++            columns = []
++            time_column = None
++            time_zone = None
++            if selected:
++                schema, table, oid = selected
++                column_types = dict(connection.execute(VISIBLE_COLUMNS, (oid,)))
++                columns = list(column_types)
++                time_column = next((name for name in TIME_COLUMNS if column_types.get(name)), None)
++                mail = (schema, table) == ("public", "endy_mail_log")
++                if mail:
++                    time_column = "logged_at"
++                    columns = ["logged_at", "sender", "recipients", "external", "files", "id"]
++                if time_column:
++                    time_zone = connection.execute("SHOW TimeZone").fetchone()[0]
++                elif start or end:
++                    abort(400, "This table has no supported timestamp column.")
++                if (schema, table) == ("public", "ksc_events") and "endpoint_name" in columns:
++                    identity = ["Пользователь", "Домен", "Имя пользователя", "Статус пользователя"]
++                    adjacent = [name for name in identity if name in columns]
++                    columns = [name for name in columns if name not in adjacent]
++                    position = columns.index("endpoint_name") + 1
++                    columns[position:position] = adjacent
++                    if "message" in columns:
++                        columns.remove("message")
++                        columns.append("message")
++                if columns:
++                    key = connection.execute(PRIMARY_KEY, (oid,)).fetchall()
++                    order = sql.SQL(", ").join(
++                        sql.SQL("t.{} DESC").format(sql.Identifier(name)) for (name,) in key
++                    ) if key else sql.SQL("t.tableoid, t.ctid")
++                    identifiers = [sql.Identifier("t", name) for name in columns]
++                    projection = sql.SQL(", ").join(identifiers)
++                    filters = []
++                    if mail and view == "external":
++                        filters.append(sql.SQL("t.external"))
++                    if mail and view == "files":
++                        filters.append(sql.SQL("jsonb_array_length(t.files) > 0"))
++                    params = {}
++                    if term:
++                        matches = sql.SQL(" OR ").join(
++                            sql.SQL("strpos(lower({}::text COLLATE \"default\"), lower(%(term)s)) > 0")
++                            .format(identifier)
++                            for identifier in identifiers
++                        )
++                        filters.append(sql.SQL("({})").format(matches))
++                        params["term"] = term
++                    if time_column:
++                        timestamp = sql.Identifier("t", time_column)
++                        if start:
++                            filters.append(sql.SQL("{} >= %(start)s::timestamptz").format(timestamp))
++                            params["start"] = start
++                        if end:
++                            filters.append(sql.SQL("{} < %(end)s::timestamptz").format(timestamp))
++                            params["end"] = end
++                    conditions = sql.SQL(" WHERE ") + sql.SQL(" AND ").join(filters) if filters else sql.SQL("")
++                    query = sql.SQL("SELECT {} FROM {} AS t{} ORDER BY {}").format(
++                        projection, sql.Identifier(schema, table), conditions, order,
++                    )
++                    if download:
++                        filename = secure_filename(f"{schema}.{table}") or "endy-logs"
++                        return csv_download(connection, query, params, columns, filename + ".csv")
++                    records = connection.execute(
++                        query + sql.SQL(" LIMIT %(limit)s OFFSET %(offset)s"),
++                        {**params, "limit": PAGE_SIZE + 1, "offset": (page - 1) * PAGE_SIZE},
++                    ).fetchall()
++
++        if (start or end) and not time_column:
++            abort(400, "This table has no supported timestamp column.")
++
++        if download:
++            abort(404, "No columns available to export.")
++
++        return render_template(
++            "index.html", database=database, tables=tables, selected=selected,
++            columns=columns, records=records[:PAGE_SIZE], page=page,
++            first_row=(page - 1) * PAGE_SIZE + 1,
++            has_next=len(records) > PAGE_SIZE, error=None,
++            term=term, search_max_length=SEARCH_MAX_LENGTH,
++            time_column=time_column, time_zone=time_zone, date_from=date_from, date_before=date_before,
++        )
++
++    def dashboard(admin_page=False, notice=None, status=200):
++        try:
++            database = database_status(database_url)
++        except psycopg.Error as error:
++            app.logger.warning("Operations database request failed (%s)",
++                               error.sqlstate or type(error).__name__)
++            database = None
++        units = service_status()
++        restart_tokens = {
++            unit: tokens.dumps(unit) for unit in enabled
++            if admin_page and units.get(unit, {}).get("LoadState") == "loaded"
++        }
++        schedules = []
++        schedule_unavailable = False
++        if parser_state:
++            try:
++                with schedule_db(parser_state) as state:
++                    for row in state.execute("SELECT * FROM schedules ORDER BY module"):
++                        if row["module"] not in PARSERS:
++                            continue
++                        schedule = dict(row)
++                        if row["finished"]:
++                            schedule["finished"] = datetime.fromtimestamp(row["finished"], timezone.utc)
++                        if admin_page:
++                            schedule["token"] = tokens.dumps(["schedule", row["module"]])
++                        schedules.append(schedule)
++            except (sqlite3.Error, OverflowError, ValueError):
++                schedule_unavailable = True
++                app.logger.warning("Parser schedule state unavailable")
++        return render_template(
++            "operations.html", host=host_status(), database=database, folders=folder_sizes(),
++            units=units, monitored=MONITORED_UNITS, restart_tokens=restart_tokens,
++            admin_configured=bool(admin), admin_page=admin_page, notice=notice,
++            archive_admin=archive_admin,
++            live=request.args.get("live") == "1",
++            schedules=schedules, parser_labels=PARSERS, intervals=INTERVALS,
++            schedule_unavailable=schedule_unavailable,
++            run_all_token=tokens.dumps(["schedule", "all"]) if admin_page and schedules
++            and not schedule_unavailable else None,
++        ), status
++
++    @app.get("/operations")
++    def operations():
++        return dashboard()
++
++    @app.get("/operations/admin")
++    def admin_operations():
++        return dashboard(admin_page=True)
++
++    @app.route("/operations/admin/archives", methods=["GET", "POST"])
++    def archive_files():
++        if not archive_admin:
++            abort(404)
++        page = request.args.get("page", 1, type=int)
++        if not 1 <= page <= 100000:
++            abort(400)
++        query = request.args.get("q", "").strip()
++        if len(query) > SEARCH_MAX_LENGTH:
++            abort(400, "Archive search is limited to 200 characters.")
++        source = request.args.get("source") or None
++        day = request.args.get("day") or None
++        if day:
++            try:
++                day = date.fromisoformat(day).isoformat()
++            except ValueError:
++                abort(400, "Choose a valid UTC date.")
++        results = []
++        try:
++            if request.method == "POST":
++                selections = request.form.getlist("file")
++                if request.form.get("confirm") != "yes" or not 1 <= len(selections) <= 60:
++                    abort(400, "Select archive files and confirm permanent deletion.")
++                try:
++                    signed = [tokens.loads(value, max_age=600) for value in dict.fromkeys(selections)]
++                except BadData:
++                    abort(403, "Reload the archive list and select the files again.")
++                if any(not isinstance(item, list) or len(item) != 2 or item[0] != "archive"
++                       for item in signed):
++                    abort(403)
++                app.logger.warning("Archive deletion requested by %r for %d files", admin, len(signed))
++                results = archive_request({"action": "delete", "files": [item[1] for item in signed]})["results"]
++                for row in results:
++                    app.logger.warning("Archive deletion by %r: %s/%s/%s: %s", admin,
++                                       row["source"], row["agent"], row["filename"], row["status"])
++                page = 1
++            inventory = archive_request({
++                "action": "list", "page": page, "source": source, "date": day, "query": query,
++            })
++        except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
++            app.logger.warning("Archive helper request failed (%s)", type(error).__name__)
++            return render_template(
++                "archives.html", files=[], page=page, has_next=False, results=results,
++                error="Archive service is unavailable. If you submitted a deletion, reload to check the remaining files.",
++            ), 503
++
++        files = inventory["files"]
++        for archive in files:
++            if archive.get("deletable"):
++                archive["token"] = tokens.dumps(["archive", archive["key"]])
++            if archive.get("previewable"):
++                archive["preview_token"] = tokens.dumps(["archive-preview", archive["key"]])
++            if archive.get("downloadable"):
++                archive["download_token"] = tokens.dumps(["archive-download", archive["key"]])
++        return render_template(
++            "archives.html", files=files, page=page, has_next=inventory["has_next"],
++            results=results, error=None, sources=inventory.get("sources", ()),
++            source=source, day=day, q=query, yesterday=(datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat(),
++        )
++
++    @app.get("/operations/admin/archives/download")
++    def archive_download():
++        if not archive_admin:
++            abort(404)
++        try:
++            reference = tokens.loads(request.args.get("file", ""), max_age=600)
++        except BadData:
++            abort(403, "Reload the archive list and select the file again.")
++        if not isinstance(reference, list) or len(reference) != 2 or reference[0] != "archive-download":
++            abort(403)
++        try:
++            return stream_archive(reference[1])
++        except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
++            app.logger.warning("Archive download failed (%s)", type(error).__name__)
++            abort(503, "Could not download this archive. Reload the file list and try again.")
++
++    @app.get("/operations/admin/archives/view")
++    def archive_preview():
++        if not archive_admin:
++            abort(404)
++        try:
++            reference = tokens.loads(request.args.get("file", ""), max_age=600)
++        except BadData:
++            abort(403, "Reload the archive list and open the file again.")
++        if not isinstance(reference, list) or len(reference) != 2 or reference[0] != "archive-preview":
++            abort(403)
++        try:
++            preview = archive_request({"action": "preview", "file": reference[1]})
++        except (OSError, subprocess.SubprocessError, ValueError) as error:
++            app.logger.warning("Archive preview failed (%s)", type(error).__name__)
++            preview = {"error": "The archive preview is unavailable."}
++        return render_template(
++            "archive_preview.html", preview=preview,
++            source=request.args.get("source"), day=request.args.get("day"), q=request.args.get("q"),
++            page=request.args.get("page", 1, type=int),
++        ), 503 if preview.get("error") else 200
++
++    @app.post("/operations/admin/run-all-parsers")
++    def run_all_parsers():
++        if not parser_state:
++            abort(404)
++        try:
++            action_token = tokens.loads(request.form.get("token", ""), max_age=300)
++        except BadData:
++            abort(403)
++        if action_token != ["schedule", "all"]:
++            abort(403)
++
++        try:
++            with schedule_db(parser_state) as state:
++                placeholders = ", ".join("?" for _ in PARSERS)
++                queued = state.execute(
++                    f"UPDATE schedules SET requested = requested + 1 WHERE module IN ({placeholders})",
++                    tuple(PARSERS),
++                ).rowcount
++        except sqlite3.Error:
++            return dashboard(True, "Could not queue the parsers.", 503)
++        if not queued:
++            return dashboard(True, "No parsers are configured.", 409)
++        app.logger.warning("Manual run requested by %r for %d configured parsers", admin, queued)
++        return redirect(url_for("admin_operations"), code=303)
++
++    @app.post("/operations/admin/schedules/<module>")
++    def update_schedule(module):
++        if not parser_state or module not in PARSERS:
++            abort(404)
++        try:
++            action_token = tokens.loads(request.form.get("token", ""), max_age=300)
++        except BadData:
++            abort(403)
++        if action_token != ["schedule", module]:
++            abort(403)
++        action = request.form.get("action")
++        try:
++            with schedule_db(parser_state) as state:
++                if action == "run":
++                    result = state.execute("""
++                        UPDATE schedules SET requested = requested + 1 WHERE module = ?
++                    """, (module,))
++                elif action == "save":
++                    try:
++                        minutes = int(request.form.get("minutes", ""))
++                    except ValueError:
++                        abort(400)
++                    if minutes not in INTERVALS:
++                        abort(400)
++                    result = state.execute("UPDATE schedules SET minutes = ? WHERE module = ?",
++                                           (minutes, module))
++                else:
++                    abort(400)
++                if result.rowcount != 1:
++                    abort(404)
++        except sqlite3.Error:
++            return dashboard(True, "Could not save the parser schedule.", 503)
++        app.logger.warning("Parser schedule action %s by %r for %s", action, admin, module)
++        return redirect(url_for("admin_operations"), code=303)
++
++    @app.post("/operations/admin/restart/<unit>")
++    def restart(unit):
++        if unit not in enabled:
++            abort(404)
++        try:
++            requested_unit = tokens.loads(request.form.get("token", ""), max_age=300)
++        except BadData:
++            abort(403)
++        if unit != requested_unit:
++            abort(403)
++        if service_status().get(unit, {}).get("LoadState") != "loaded":
++            return dashboard(True, f"{unit} is unavailable.", 409)
++        app.logger.warning("Endy restart requested by %r for %s", admin, unit)
++        try:
++            result = restart_unit(unit)
++        except OSError:
++            result = None
++        except subprocess.TimeoutExpired:
++            app.logger.warning("Endy restart for %s timed out", unit)
++            return dashboard(True, f"Restart result unknown for {unit}. Check service status.", 504)
++        app.logger.warning("Endy restart for %s returned %s", unit, result)
++        if result == 0:
++            return dashboard(True, f"Restarted {unit}.")
++        return dashboard(True, f"Could not restart {unit}. Check the service journal and sudo rule.", 502)
++
++    @app.errorhandler(psycopg.Error)
++    def database_error(error):
++        app.logger.warning("Database request failed (%s)", error.sqlstate or type(error).__name__)
++        return render_template(
++            "index.html", database=None, tables=[], selected=None, records=[],
++            error="The database request failed. Try again or contact your administrator.",
++        ), 503
++
++    return app
+diff --git a/browser/operations.py b/browser/operations.py
+new file mode 100644
+index 0000000..5c8bbce
+--- /dev/null
++++ b/browser/operations.py
+@@ -0,0 +1,168 @@
++"""Host and collection monitoring for the Endy portal."""
++
++from functools import lru_cache
++import os
++from pathlib import Path
++import shutil
++import socket
++import subprocess
++from time import monotonic
++
++import psycopg
++from psycopg import sql
++
++
++ENDY_UNITS = ("endy-collector.service", "endy-analyzer.service")
++MONITORED_UNITS = (
++    *ENDY_UNITS, "endy-parser-worker.service", "endy-log-browser.service",
++    "rsyslog.service", "postgresql.service", "endy-agent-receiver.service",
++)
++DATASETS = ("2FA", "ksc_events", "mikrotik_events", "agent_events")
++DEFAULT_LOG_FOLDERS = ("/var/log/kaspersky", "/var/log/Microti", "/var/log/mf2", "/var/log/endy-agent")
++
++
++def host_status():
++    memory = {}
++    try:
++        for line in Path("/proc/meminfo").read_text().splitlines():
++            key, _, value = line.partition(":")
++            if key in {"MemTotal", "MemAvailable"}:
++                memory[key] = int(value.split()[0])
++        uptime = int(float(Path("/proc/uptime").read_text().split()[0]))
++    except (OSError, ValueError, IndexError):
++        uptime = None
++
++    total = memory.get("MemTotal")
++    available = memory.get("MemAvailable")
++    try:
++        disk = shutil.disk_usage(os.getenv("BROWSER_MONITOR_PATH", "/"))
++    except OSError:
++        disk = None
++    return {
++        "hostname": socket.gethostname(),
++        "load": " / ".join(f"{load:.2f}" for load in os.getloadavg()),
++        "memory": round(100 * (total - available) / total) if total and available is not None else None,
++        "disk": round(100 * disk.used / disk.total) if disk and disk.total else None,
++        "uptime": f"{uptime // 86400}d {(uptime % 86400) // 3600}h" if uptime is not None else None,
++    }
++
++
++def folder_sizes():
++    configured = os.getenv("BROWSER_LOG_FOLDERS")
++    paths = DEFAULT_LOG_FOLDERS if configured is None else configured.split(os.pathsep)
++    paths = tuple(dict.fromkeys(path for path in paths if Path(path).is_absolute()))
++    return measure_folders(paths, int(monotonic() // 60))
++
++
++@lru_cache(maxsize=4)
++def measure_folders(paths, minute):
++    # Share a short budget across the scans, even with a custom list of paths.
++    deadline = monotonic() + 2
++    folders = []
++    for path in paths:
++        size = None
++        remaining = deadline - monotonic()
++        if remaining > 0:
++            try:
++                if Path(path).is_dir():
++                    result = subprocess.run(
++                        ["/usr/bin/du", "--summarize", "--block-size=1", "--one-file-system",
++                         "--dereference-args", "--null", "--", path],
++                        capture_output=True, timeout=remaining, check=False,
++                    )
++                    if result.returncode == 0:
++                        size = int(result.stdout.split(b"\t", 1)[0])
++            except (OSError, ValueError, subprocess.TimeoutExpired):
++                pass
++        folders.append((path, size))
++    return tuple(folders)
++
++
++def format_bytes(size):
++    if size is None:
++        return "Unavailable"
++    value = size
++    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
++        if value < 1024 or unit == "TiB":
++            return f"{value:.1f} {unit}" if unit != "B" else f"{value} B"
++        value /= 1024
++
++
++def service_status():
++    try:
++        result = subprocess.run(
++            ["/usr/bin/systemctl", "show", "--property=Id,LoadState,ActiveState,SubState",
++             "--", *MONITORED_UNITS],
++            capture_output=True, text=True, timeout=3, check=False,
++        )
++    except (OSError, subprocess.TimeoutExpired):
++        return {}
++    units = {}
++    for block in result.stdout.strip().split("\n\n"):
++        data = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
++        if data.get("Id") in MONITORED_UNITS:
++            units[data["Id"]] = data
++    return units
++
++
++def database_status(url):
++    with psycopg.connect(url, connect_timeout=3) as connection:
++        connection.execute("SET TRANSACTION READ ONLY")
++        connection.execute("SET LOCAL statement_timeout = '3s'")
++        name, size, connections = connection.execute("""
++            SELECT current_database(), pg_size_pretty(pg_database_size(current_database())),
++                   (SELECT count(*) FROM pg_stat_activity WHERE datname = current_database())
++        """).fetchone()
++        table_sizes = connection.execute("""
++            SELECT schemaname, relname, pg_size_pretty(bytes)
++            FROM (
++                SELECT schemaname, relname, pg_total_relation_size(relid) AS bytes
++                FROM pg_stat_user_tables
++                WHERE has_schema_privilege(schemaname, 'USAGE')
++                  AND has_table_privilege(relid, 'SELECT')
++            ) AS sizes
++            ORDER BY bytes DESC, schemaname, relname
++            LIMIT 10
++        """).fetchall()
++        events = []
++        datasets = []
++        for table in DATASETS:
++            identifier = sql.Identifier("public", table)
++            relation = identifier.as_string(connection)
++            readable = connection.execute("""
++                SELECT has_table_privilege(to_regclass(%s), 'SELECT')
++            """, (relation,)).fetchone()[0]
++            if not readable:
++                continue
++            # These columns are shared by the collector modules and id is indexed.
++            rows = connection.execute(
++                sql.SQL("SELECT occurred_at, source, host, message FROM {} ORDER BY id DESC LIMIT 10")
++                .format(identifier)
++            ).fetchall()
++            datasets.append((table, rows[0][0] if rows else None))
++            events.extend((table, *row) for row in rows)
++        events.sort(key=lambda event: event[1], reverse=True)
++
++        backlog = None
++        if connection.execute("""
++            SELECT EXISTS (
++                SELECT 1 FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
++                WHERE n.nspname = 'endy_analysis' AND c.relname = 'pending'
++                  AND has_schema_privilege(n.oid, 'USAGE')
++                  AND has_table_privilege(c.oid, 'SELECT')
++            )
++        """).fetchone()[0]:
++            backlog = connection.execute("""
++                SELECT count(*) FROM (SELECT 1 FROM endy_analysis.pending LIMIT 10001) AS sample
++            """).fetchone()[0]
++
++    return {"name": name, "size": size, "connections": connections,
++            "datasets": datasets, "events": events[:20], "backlog": backlog,
++            "table_sizes": table_sizes}
++
++
++def restart_unit(unit):
++    return subprocess.run(
++        ["/usr/bin/sudo", "-n", "/usr/bin/systemctl", "restart", unit],
++        capture_output=True, text=True, timeout=12, check=False,
++    ).returncode
+diff --git a/browser/parser_schedules.py b/browser/parser_schedules.py
+new file mode 100644
+index 0000000..f43948b
+--- /dev/null
++++ b/browser/parser_schedules.py
+@@ -0,0 +1,45 @@
++"""Shared schedule state for the portal and the unprivileged parser worker."""
++
++from contextlib import contextmanager
++from pathlib import Path
++import sqlite3
++
++PARSERS = {
++    "KSCeventsparser": "Kaspersky Security Center",
++    "mikrotik": "MikroTik",
++    "cef": "2FA",
++    "agent_archive": "Watcher Agent",
++}
++INTERVALS = (0, 1, 5, 10, 15, 30, 60, 240, 1440)
++
++
++@contextmanager
++def schedule_db(path, *, create=False):
++    uri = Path(path).resolve().as_uri() + ("?mode=rwc" if create else "?mode=rw")
++    connection = sqlite3.connect(uri, uri=True, timeout=5)
++    connection.row_factory = sqlite3.Row
++    try:
++        with connection:
++            yield connection
++    finally:
++        connection.close()
++
++
++def initialize(connection, modules):
++    connection.executescript("""
++        CREATE TABLE IF NOT EXISTS schedules (
++            module TEXT PRIMARY KEY, minutes INTEGER NOT NULL DEFAULT 0,
++            requested INTEGER NOT NULL DEFAULT 0, handled INTEGER NOT NULL DEFAULT 0,
++            finished REAL, status TEXT
++        );
++        CREATE TABLE IF NOT EXISTS checkpoints (
++            module TEXT NOT NULL, path TEXT NOT NULL, device INTEGER NOT NULL,
++            inode INTEGER NOT NULL, offset INTEGER NOT NULL, anchor BLOB NOT NULL,
++            PRIMARY KEY (module, path)
++        );
++    """)
++    for module in modules:
++        connection.execute("INSERT OR IGNORE INTO schedules (module) VALUES (?)", (module,))
++    for row in connection.execute("SELECT module FROM schedules").fetchall():
++        if row["module"] not in modules:
++            connection.execute("DELETE FROM schedules WHERE module = ?", (row["module"],))
+diff --git a/browser/parser_worker.py b/browser/parser_worker.py
+new file mode 100644
+index 0000000..36df1b6
+--- /dev/null
++++ b/browser/parser_worker.py
+@@ -0,0 +1,142 @@
++"""Run scheduled Endy archive imports and checkpoint completed physical lines."""
++
++import argparse
++import fcntl
++from glob import glob
++import json
++import logging
++import os
++from pathlib import Path
++import stat
++import sys
++from time import sleep, time
++from types import SimpleNamespace
++
++import psycopg
++
++from parser_schedules import INTERVALS, PARSERS, initialize, schedule_db
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ingestion"))
++from import_logs import import_stream, load_module
++
++
++def import_file(state, module_name, module, source, path, database):
++    with open(path, "rb") as log:
++        info = os.fstat(log.fileno())
++        if not stat.S_ISREG(info.st_mode):
++            raise ValueError("only regular log files are supported")
++        with schedule_db(state) as connection:
++            previous = connection.execute(
++                "SELECT * FROM checkpoints WHERE module = ? AND path = ?", (module_name, path)
++            ).fetchone()
++        offset = 0
++        anchor = b""
++        if (
++            previous and (previous["device"], previous["inode"]) == (info.st_dev, info.st_ino)
++            and 0 <= previous["offset"] <= info.st_size
++        ):
++            end = previous["offset"]
++            log.seek(max(0, end - len(previous["anchor"])))
++            if log.read(len(previous["anchor"])) == previous["anchor"]:
++                offset = end
++                anchor = previous["anchor"]
++
++        if offset == info.st_size:
++            return 0
++        log.seek(offset)
++
++        def complete_lines():
++            nonlocal offset, anchor
++            while offset < info.st_size:
++                line = log.readline(info.st_size - offset)
++                if not line.endswith(b"\n"):
++                    return
++                offset += len(line)
++                anchor = (anchor + line[-64:])[-64:]
++                yield line.decode("utf-8", errors="surrogateescape")
++
++        args = SimpleNamespace(source=source, file=path)
++        with psycopg.connect(database, connect_timeout=5) as connection:
++            result = import_stream(complete_lines(), args, module, connection)
++        with schedule_db(state) as connection:
++            connection.execute("""
++                INSERT INTO checkpoints VALUES (?, ?, ?, ?, ?, ?)
++                ON CONFLICT(module, path) DO UPDATE SET device = excluded.device,
++                inode = excluded.inode, offset = excluded.offset, anchor = excluded.anchor
++            """, (module_name, path, info.st_dev, info.st_ino, offset, anchor))
++        return result
++
++
++def run_due(state, configs, database):
++    with schedule_db(state) as connection:
++        schedules = connection.execute("SELECT * FROM schedules ORDER BY module").fetchall()
++    for row in schedules:
++        name = row["module"]
++        minutes = row["minutes"]
++        manual = row["requested"] > row["handled"]
++        if name not in configs or minutes not in INTERVALS:
++            continue
++        if not manual and (not minutes or time() < (row["finished"] or 0) + minutes * 60):
++            continue
++        module, source, patterns = configs[name]
++        status = "Completed"
++        paths = sorted({file for pattern in patterns for file in glob(pattern)})
++        logging.info("Starting %s for %d archive files", name, len(paths))
++        if not paths:
++            status = "No matching archives"
++        for path in paths:
++            try:
++                result = import_file(state, name, module, source, path, database)
++                if result and status != "Failed":
++                    status = "Completed with rejected lines"
++            except (OSError, ValueError, psycopg.Error) as error:
++                status = "Failed"
++                logging.error("%s could not import %s (%s)", name, path, type(error).__name__)
++        with schedule_db(state) as connection:
++            connection.execute("""
++                UPDATE schedules SET finished = ?, handled = ?, status = ? WHERE module = ?
++            """, (time(), row["requested"], status, name))
++        logging.info("%s: %s", name, status)
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--config", required=True, type=Path)
++    parser.add_argument("--state", required=True, type=Path)
++    parser.add_argument("--once", action="store_true")
++    args = parser.parse_args()
++    raw_configs = json.loads(args.config.read_text())
++    configs = {}
++    for name, config in raw_configs.items():
++        source = config.get("source")
++        paths = config.get("paths") if "paths" in config else [config.get("path")]
++        if (
++            name not in PARSERS or not isinstance(source, str) or not source.strip()
++            or ("path" in config and "paths" in config)
++            or not isinstance(paths, list) or not paths
++            or any(not isinstance(path, str) or not Path(path).is_absolute() for path in paths)
++        ):
++            parser.error("Use a supported parser, absolute archive paths or globs, and a nonempty source")
++        configs[name] = (load_module(parser, name, ("parse", "adapt")), source, paths)
++    database = os.environ.get("LOG_DATABASE_URL")
++    if not database:
++        parser.error("Set LOG_DATABASE_URL to the writer connection")
++
++    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
++    with Path(str(args.state) + ".lock").open("a") as lock:
++        try:
++            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
++        except BlockingIOError:
++            parser.error("A parser worker already uses that state file")
++        with schedule_db(args.state, create=True) as connection:
++            args.state.chmod(0o660)
++            initialize(connection, configs)
++        while True:
++            run_due(args.state, configs, database)
++            if args.once:
++                break
++            sleep(5)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/browser/requirements.txt b/browser/requirements.txt
+new file mode 100644
+index 0000000..0d2faba
+--- /dev/null
++++ b/browser/requirements.txt
+@@ -0,0 +1,3 @@
++-r ../ingestion/requirements.txt
++Flask>=3.1,<4
++gunicorn>=23,<27
+diff --git a/browser/static/browser.css b/browser/static/browser.css
+new file mode 100644
+index 0000000..0669a14
+--- /dev/null
++++ b/browser/static/browser.css
+@@ -0,0 +1,109 @@
++:root {
++  color-scheme: dark;
++  font: 1rem/1.5 "Inter", system-ui, sans-serif;
++  color: #edf4fc;
++  background: #10151e;
++  --line: #2a3749;
++  --surface: #17212f;
++  --quiet: #aebed0;
++  --active: #82e5c7;
++}
++* { box-sizing: border-box; }
++body { margin: 0; }
++a { color: inherit; text-decoration: none; }
++a:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--active); outline-offset: 3px; }
++.masthead {
++  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
++  gap: .75rem 1.5rem; padding: 1.1rem clamp(1rem, 3vw, 2.5rem);
++  border-bottom: 1px solid var(--line); background: #121c29;
++}
++.brand { font-size: 1.25rem; font-weight: 800; letter-spacing: -.02em; }
++.brand span { margin-left: .35rem; color: var(--quiet); font-weight: 500; }
++.database { color: var(--quiet); font: .875rem ui-monospace, monospace; }
++.database span { margin-left: .75rem; color: var(--active); }
++.layout { display: grid; grid-template-columns: minmax(12rem, 16rem) minmax(0, 1fr); min-height: calc(100vh - 4rem); }
++aside { border-right: 1px solid var(--line); background: #121a26; padding: 1.4rem 1rem; }
++aside h2, aside h3 { margin: 0 .55rem .65rem; }
++aside h2 { font-size: 1rem; }
++aside h3 { color: var(--quiet); font-size: .875rem; font-weight: 500; overflow-wrap: anywhere; }
++.schema { margin-top: 1.35rem; }
++ul { padding: 0; margin: 0; list-style: none; }
++li a { display: block; border-radius: .45rem; padding: .45rem .6rem; overflow-wrap: anywhere; }
++li a:hover, .button:hover { background: #26364b; }
++[aria-current="page"] { background: #213b3d; color: var(--active); }
++main { min-width: 0; padding: clamp(1rem, 3vw, 2.5rem); }
++.table-heading { display: flex; gap: 1rem; align-items: end; justify-content: space-between; margin-bottom: 1.25rem; }
++h1 { margin: 0; font-size: clamp(1.5rem, 3vw, 2.3rem); letter-spacing: -.035em; overflow-wrap: anywhere; }
++.secondary { color: var(--quiet); font-size: .875rem; margin: 0 0 .25rem; }
++.button { display: inline-block; border-radius: .45rem; border: 1px solid var(--line); padding: .42rem .75rem; font-size: .875rem; }
++.panel { border: 1px solid var(--line); border-radius: .65rem; background: var(--surface); }
++.scroll { overflow: auto; max-height: 70vh; border-radius: .65rem .65rem 0 0; }
++table { min-width: 100%; border-collapse: separate; border-spacing: 0; }
++th, td { text-align: left; padding: .7rem .9rem; border-bottom: 1px solid var(--line); vertical-align: top; }
++th { position: sticky; top: 0; background: #223044; font-size: .875rem; white-space: nowrap; }
++td { font-family: ui-monospace, monospace; font-size: .875rem; min-width: 6rem; max-width: 25rem; overflow-wrap: anywhere; white-space: pre-wrap; }
++tr:nth-child(even) { background: #1a2535; }
++.null, .empty { color: var(--quiet); }
++.pagination { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; padding: .8rem; color: var(--quiet); font-size: .875rem; }
++.pagination span { margin-right: auto; }
++@media (max-width: 690px) {
++  .layout { grid-template-columns: 1fr; }
++  aside { border-right: 0; border-bottom: 1px solid var(--line); }
++  aside nav { max-height: 13rem; overflow: auto; }
++  li a { padding-block: .55rem; }
++}
++.top-nav { display: flex; flex-wrap: wrap; gap: .6rem; }
++.operations { max-width: 86rem; margin: auto; }
++.operations section { margin-top: 2rem; }
++.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .75rem; }
++.metrics > div, .service-list { background: var(--surface); border: 1px solid var(--line); border-radius: .55rem; }
++.metrics > div { display: grid; align-content: start; gap: .2rem; padding: .8rem; }
++.metrics span { color: var(--quiet); font-size: .875rem; }
++.metrics strong { font-size: 1.2rem; overflow-wrap: anywhere; }
++.service-list li { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; padding: .6rem .8rem; }
++.service-list li + li { border-top: 1px solid var(--line); }
++.service-list li > .secondary { margin-left: auto; }
++.service-list a { text-decoration: underline; }
++button.button { background: var(--surface); color: inherit; font-family: inherit; cursor: pointer; }
++.parser-controls { margin-left: auto; display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
++.parser-controls select { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: .45rem; padding: .35rem; }
++
++.log-search { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; margin-bottom: 1rem; }
++.log-search label { font-size: .875rem; color: var(--quiet); }
++.log-search select, .log-search input[type="search"] {
++  flex: 1 1 13rem; min-width: 0; max-width: 32rem; padding: .45rem .65rem;
++  border: 1px solid var(--line); border-radius: .45rem; font: inherit;
++  background: var(--surface); color: inherit;
++}
++.log-search input:focus-visible, button.button:focus-visible {
++  outline: 2px solid var(--active); outline-offset: 2px;
++}
++
++.log-period {
++  display: flex; flex-wrap: wrap; align-items: center; min-width: 0; gap: .5rem;
++  border: 1px solid var(--line); border-radius: .45rem; padding: .25rem .55rem .5rem;
++}
++.log-period legend { color: var(--quiet); font-size: .875rem; }
++.log-period input {
++  max-width: 100%; padding: .3rem .4rem; border: 1px solid var(--line);
++  border-radius: .35rem; background: var(--surface); color: inherit; font: inherit;
++}
++.log-period input:focus-visible { outline: 2px solid var(--active); outline-offset: 2px; }
++
++.storage-list li { justify-content: space-between; }
++.storage-list code { overflow-wrap: anywhere; }
++.storage-tables { margin-top: .8rem; }
++.storage-tables summary { cursor: pointer; margin-bottom: .55rem; }
++
++.archive-choice { display: inline-flex; align-items: flex-start; gap: .5rem; cursor: pointer; }
++.archive-choice input { accent-color: var(--active); }
++.archive-delete { display: flex; flex-wrap: wrap; align-items: center; gap: .8rem; margin-top: 1rem; }
++.archive-delete button { color: #ffb8b8; border-color: #a75862; }
++
++.archive-filters select, .archive-filters input[type="date"] {
++  padding: .35rem .5rem; border: 1px solid var(--line); border-radius: .35rem;
++  background: var(--surface); color: inherit; font: inherit;
++}
++.archive-preview {
++  max-height: 75vh; overflow: auto; padding: 1rem; white-space: pre-wrap; overflow-wrap: anywhere;
++}
+diff --git a/browser/templates/archive_preview.html b/browser/templates/archive_preview.html
+new file mode 100644
+index 0000000..de0154d
+--- /dev/null
++++ b/browser/templates/archive_preview.html
+@@ -0,0 +1,34 @@
++<!doctype html>
++<html lang="en">
++<head>
++  <meta charset="utf-8">
++  <meta name="viewport" content="width=device-width, initial-scale=1">
++  <title>Archive preview · Endy Operations</title>
++  <link rel="stylesheet" href="{{ url_for('static', filename='browser.css') }}">
++</head>
++<body>
++  <header class="masthead">
++    <a class="brand" href="{{ url_for('operations') }}">Endy <span>Operations</span></a>
++    <nav class="top-nav" aria-label="Portal">
++      <a class="button" href="{{ url_for('archive_files', source=source, q=q or none, day=day, page=page) }}">Archive files</a>
++    </nav>
++  </header>
++  <main class="operations">
++    {% if preview.error %}
++      <h1>Archive unavailable</h1>
++      <p role="alert">{{ preview.error }}</p>
++    {% else %}
++      <p class="secondary">{{ preview.source }}{% if preview.agent %} / {{ preview.agent }}{% endif %}{% if preview.date %} · {{ preview.date }} UTC{% endif %}</p>
++      <h1>{{ preview.filename }}</h1>
++      {% if preview.truncated %}
++        <p>{{ preview.part }} · Preview limited to 64 KiB</p>
++      {% endif %}
++      {% if preview.content %}
++        <pre class="panel archive-preview" tabindex="0" aria-label="Log file preview">{{ preview.content }}</pre>
++      {% else %}
++        <p>This file is empty.</p>
++      {% endif %}
++    {% endif %}
++  </main>
++</body>
++</html>
+diff --git a/browser/templates/archives.html b/browser/templates/archives.html
+new file mode 100644
+index 0000000..1f8ab61
+--- /dev/null
++++ b/browser/templates/archives.html
+@@ -0,0 +1,110 @@
++<!doctype html>
++<html lang="en">
++<head>
++  <meta charset="utf-8">
++  <meta name="viewport" content="width=device-width, initial-scale=1">
++  <title>Archive files · Endy Operations</title>
++  <link rel="stylesheet" href="{{ url_for('static', filename='browser.css') }}">
++</head>
++<body>
++  <header class="masthead">
++    <a class="brand" href="{{ url_for('operations') }}">Endy <span>Operations</span></a>
++    <nav class="top-nav" aria-label="Portal">
++      <a class="button" href="{{ url_for('admin_operations') }}">Admin options</a>
++    </nav>
++  </header>
++  <main class="operations">
++    <h1>Archive files</h1>
++    {% if results %}
++      <section aria-labelledby="delete-results">
++        <h2 id="delete-results">Deletion results</h2>
++        <ul class="service-list">
++          {% for row in results %}
++            <li><span>{{ row.source }}{% if row.agent %} / {{ row.agent }}{% endif %} / {{ row.filename }}</span>
++              <strong>{{ row.status }}</strong></li>
++          {% endfor %}
++        </ul>
++      </section>
++    {% endif %}
++    {% if error %}
++      <p role="alert">{{ error }}</p>
++    {% else %}
++      <form class="log-search archive-filters" method="get" action="{{ url_for('archive_files') }}">
++        <label for="archive-search">Search by source</label>
++        <input id="archive-search" name="q" type="search" maxlength="200" value="{{ q or '' }}"
++          placeholder="System or agent name">
++        <label for="archive-source">Source</label>
++        <select id="archive-source" name="source">
++          <option value="">All systems</option>
++          {% for item in sources %}
++            <option{% if source == item %} selected{% endif %}>{{ item }}</option>
++          {% endfor %}
++        </select>
++        <label for="archive-day">Date (UTC)</label>
++        <input id="archive-day" name="day" type="date" value="{{ day or '' }}">
++        <button class="button" type="submit">Filter</button>
++        <a class="button" href="{{ url_for('archive_files', source=source, q=q or none, day=yesterday) }}">Yesterday (UTC)</a>
++        {% if source or day or q %}<a class="button" href="{{ url_for('archive_files') }}">Clear</a>{% endif %}
++      </form>
++      {% if files %}
++        {% set deletable = files|selectattr('token')|list %}
++        <form method="post" action="{{ url_for('archive_files', source=source, q=q or none, day=day, page=page) }}">
++          <div class="panel scroll" tabindex="0" role="region" aria-label="Archive files">
++            <table>
++              <thead><tr><th scope="col">File</th><th scope="col">Source</th><th scope="col">Date (UTC)</th><th scope="col">Disk space</th><th scope="col">Actions</th></tr></thead>
++              <tbody>
++                {% for archive in files %}
++                  <tr>
++                    <td>
++                      {% if archive.token %}
++                        <label class="archive-choice">
++                          <input type="checkbox" name="file" value="{{ archive.token }}">
++                          <span>{{ archive.filename }}</span>
++                        </label>
++                      {% else %}{{ archive.filename }}{% endif %}
++                    </td>
++                    <td>{{ archive.source }}{% if archive.agent %} / {{ archive.agent }}{% endif %}</td>
++                    <td>{{ archive.date or 'Undated' }}</td>
++                    <td>{{ archive.allocated|disk_size }}</td>
++                    <td>
++                      {% if archive.preview_token %}
++                        <a class="button" href="{{ url_for('archive_preview', file=archive.preview_token, source=source, q=q or none, day=day, page=page) }}"
++                          aria-label="View {{ archive.source }} {{ archive.filename }}">Open</a>
++                      {% endif %}
++                      {% if archive.download_token %}
++                        <a class="button" href="{{ url_for('archive_download', file=archive.download_token) }}"
++                          aria-label="Download {{ archive.source }} {{ archive.filename }}">Download</a>
++                      {% endif %}
++                      {% if not archive.preview_token and not archive.download_token %}
++                        <span class="secondary">Unavailable</span>
++                      {% endif %}
++                    </td>
++                  </tr>
++                {% endfor %}
++              </tbody>
++            </table>
++          </div>
++          {% if deletable %}
++            <div class="archive-delete">
++              <label class="archive-choice">
++                <input type="checkbox" name="confirm" value="yes" required>
++                <span>I confirm permanent deletion of the selected files.</span>
++              </label>
++              <button class="button" type="submit">Delete selected files</button>
++            </div>
++          {% endif %}
++        </form>
++      {% else %}
++        <p>No archive files match these filters.</p>
++      {% endif %}
++    {% endif %}
++    {% if not error and (page > 1 or has_next) %}
++      <nav class="pagination" aria-label="Archive pages">
++        <span>Page {{ page }}</span>
++        {% if page > 1 %}<a class="button" href="{{ url_for('archive_files', page=page-1, source=source, q=q or none, day=day) }}">Previous</a>{% endif %}
++        {% if has_next %}<a class="button" href="{{ url_for('archive_files', page=page+1, source=source, q=q or none, day=day) }}">Next</a>{% endif %}
++      </nav>
++    {% endif %}
++  </main>
++</body>
++</html>
+diff --git a/browser/templates/index.html b/browser/templates/index.html
+new file mode 100644
+index 0000000..e341455
+--- /dev/null
++++ b/browser/templates/index.html
+@@ -0,0 +1,121 @@
++<!doctype html>
++<html lang="en">
++<head>
++  <meta charset="utf-8">
++  <meta name="viewport" content="width=device-width, initial-scale=1">
++  <title>{% if selected %}{{ selected[1] }} · {% endif %}Endy Log Browser</title>
++  <link rel="stylesheet" href="{{ url_for('static', filename='browser.css') }}">
++</head>
++<body>
++  {% set mail = selected and selected[0] == 'public' and selected[1] == 'endy_mail_log' %}
++  {% set view = request.args.get('view', '') if mail else '' %}
++  <header class="masthead">
++    <a class="brand" href="{{ url_for('index') }}">Endy <span>Log Browser</span></a>
++    {% if database %}<span class="database">{{ database }} <span>Read only</span></span>{% endif %}
++    <a class="button" href="{{ url_for('operations') }}">Operations</a>
++  </header>
++  <div class="layout">
++    <aside>
++      <h2>Tables</h2>
++      <nav aria-label="Database tables">
++        {% for group in tables|groupby(0, case_sensitive=true) %}
++          <section class="schema">
++            <h3>{{ group.grouper }}</h3>
++            <ul>
++              {% for schema, table, oid in group.list %}
++                <li><a href="{{ url_for('index', schema=schema, table=table, q=term or none) }}"
++                  {% if selected and selected[2] == oid %}aria-current="page"{% endif %}>{{ 'Mail logs' if schema == 'public' and table == 'endy_mail_log' else table }}</a></li>
++              {% endfor %}
++            </ul>
++          </section>
++        {% else %}
++          <p class="secondary">No tables available.</p>
++        {% endfor %}
++      </nav>
++    </aside>
++    <main>
++      {% if error %}
++        <h1>Database unavailable</h1>
++        <p role="alert">{{ error }}</p>
++        <a class="button" href="{{ url_for('index') }}">Retry</a>
++      {% elif selected %}
++        <div class="table-heading">
++          <div>
++            <p class="secondary">{{ selected[0] }}</p>
++            <h1>{{ 'Mail logs' if mail else selected[1] }}</h1>
++          </div>
++          <a class="button" href="{{ url_for('index', schema=selected[0], table=selected[1], page=page, q=term or none, start=date_from or none, end=date_before or none, view=view or none) }}">Refresh</a>
++        </div>
++        {% if columns %}
++          <form class="log-search" method="get" action="{{ url_for('index') }}" role="search">
++            <input type="hidden" name="schema" value="{{ selected[0] }}">
++            <input type="hidden" name="table" value="{{ selected[1] }}">
++            {% if mail %}
++              <label for="mail-view">Show</label>
++              <select id="mail-view" name="view">
++                {% for code, text in [('', 'All logged mail'), ('external', 'External senders'), ('files', 'With attachments')] %}
++                  <option value="{{ code }}" {% if view == code %}selected{% endif %}>{{ text }}</option>
++                {% endfor %}
++              </select>
++            {% endif %}
++            <label for="log-search">Search this table</label>
++            <input type="search" id="log-search" name="q" value="{{ term }}"
++              maxlength="{{ search_max_length }}" placeholder="Word, phrase, or IP address">
++            {% if time_column %}
++              <fieldset class="log-period">
++                <legend>Time range · {{ time_zone }} · {{ time_column }}</legend>
++                <label for="log-start">From</label>
++                <input type="datetime-local" id="log-start" name="start" value="{{ date_from }}">
++                <label for="log-end">Before</label>
++                <input type="datetime-local" id="log-end" name="end" value="{{ date_before }}">
++              </fieldset>
++            {% endif %}
++            <button class="button" type="submit">Search</button>
++            <button class="button" type="submit" name="download" value="csv">Download CSV</button>
++            {% if view or term or date_from or date_before %}
++              <a class="button" href="{{ url_for('index', schema=selected[0], table=selected[1]) }}">Clear</a>
++            {% endif %}
++          </form>
++          <div class="panel">
++            <div class="scroll" tabindex="0" role="region" aria-label="{{ selected[1] }} rows">
++              <table>
++                <thead><tr>
++                  {% for column in columns %}<th scope="col">{{ {'logged_at':'Logged','sender':'Sender','recipients':'Recipients','external':'Origin','files':'Attachments','id':'ID'}[column] if mail else column }}</th>{% endfor %}
++                </tr></thead>
++                <tbody>
++                  {% for record in records %}
++                    <tr>{% for value in record %}
++                      <td>
++                        {% if mail and columns[loop.index0] == 'files' %}
++                          {% for file in value %}
++                            <div><bdi>{{ file.name }}</bdi> · {{ file.mime }} · {{ "{:,}".format(file.bytes) }} bytes</div>
++                          {% else %}No attachments{% endfor %}
++                        {% elif mail and columns[loop.index0] == 'external' %}
++                          {{ 'External' if value else 'Internal' }}
++                        {% elif value is none %}<span class="null">NULL</span>
++                        {% else %}{{ value|cell }}{% endif %}
++                      </td>
++                    {% endfor %}</tr>
++                  {% else %}
++                    <tr><td class="empty" colspan="{{ columns|length or 1 }}">{{ 'No matching rows on this page.' if view or term or date_from or date_before else 'No rows on this page.' }}</td></tr>
++                  {% endfor %}
++                </tbody>
++              </table>
++            </div>
++            <nav class="pagination" aria-label="Row pages">
++              <span>{% if records %}Rows {{ first_row }}–{{ first_row + records|length - 1 }}{% else %}Page {{ page }}{% endif %}</span>
++              {% if page > 1 %}<a class="button" href="{{ url_for('index', schema=selected[0], table=selected[1], page=page-1, q=term or none, start=date_from or none, end=date_before or none, view=view or none) }}">Previous</a>{% endif %}
++              {% if has_next %}<a class="button" href="{{ url_for('index', schema=selected[0], table=selected[1], page=page+1, q=term or none, start=date_from or none, end=date_before or none, view=view or none) }}">Next</a>{% endif %}
++            </nav>
++          </div>
++        {% else %}
++          <p>No columns to display.</p>
++        {% endif %}
++      {% else %}
++        <h1>No readable tables</h1>
++        <p>Ask your administrator to grant the browser account access to the tables you need.</p>
++      {% endif %}
++    </main>
++  </div>
++</body>
++</html>
+diff --git a/browser/templates/operations.html b/browser/templates/operations.html
+new file mode 100644
+index 0000000..460164f
+--- /dev/null
++++ b/browser/templates/operations.html
+@@ -0,0 +1,144 @@
++<!doctype html>
++<html lang="en">
++<head>
++  <meta charset="utf-8">
++  <meta name="viewport" content="width=device-width, initial-scale=1">
++  {% if live and not admin_page %}<meta http-equiv="refresh" content="10">{% endif %}
++  <title>Endy Operations</title>
++  <link rel="stylesheet" href="{{ url_for('static', filename='browser.css') }}">
++</head>
++<body>
++  <header class="masthead">
++    <a class="brand" href="{{ url_for('operations') }}">Endy <span>Operations</span></a>
++    <nav class="top-nav" aria-label="Portal">
++      <a class="button" href="{{ url_for('index') }}">Browse tables</a>
++      {% if admin_configured and not admin_page %}
++        <a class="button" href="{{ url_for('admin_operations') }}">Admin options</a>
++      {% elif admin_page %}
++        <a class="button" href="{{ url_for('operations') }}">Monitoring</a>
++        {% if archive_admin %}<a class="button" href="{{ url_for('archive_files') }}">Manage archive files</a>{% endif %}
++      {% endif %}
++    </nav>
++  </header>
++  <main class="operations">
++    <div class="table-heading">
++      <div><p class="secondary">{{ host.hostname }}</p><h1>{{ 'Admin options' if admin_page else 'Operations' }}</h1></div>
++      {% if not admin_page %}
++        <a class="button" href="{{ url_for('operations', live='0' if live else '1') }}">{{ 'Pause live refresh' if live else 'Live refresh every 10s' }}</a>
++      {% endif %}
++    </div>
++    {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
++    <div class="metrics">
++      <div><span>Uptime</span><strong>{{ host.uptime or 'Unavailable' }}</strong></div>
++      <div><span>Load average</span><strong>{{ host.load }}</strong></div>
++      <div><span>Memory used</span><strong>{{ host.memory ~ '%' if host.memory is not none else 'Unavailable' }}</strong></div>
++      <div><span>Disk used</span><strong>{{ host.disk ~ '%' if host.disk is not none else 'Unavailable' }}</strong></div>
++      <div><span>PostgreSQL</span><strong>{{ database.name if database else 'Unavailable' }}</strong>
++        {% if database %}<span>{{ database.connections }} connections</span>{% endif %}</div>
++      <div><span>Forwarding backlog</span><strong>{% if database and database.backlog is not none %}{{ '10,000+' if database.backlog > 10000 else database.backlog }}{% else %}Unavailable{% endif %}</strong></div>
++    </div>
++    <section>
++      <h2>Storage</h2>
++      <ul class="service-list storage-list">
++        <li><span>PostgreSQL database{% if database %} · {{ database.name }}{% endif %}</span>
++          <strong>{{ database.size if database else 'Unavailable' }}</strong></li>
++        {% for path, size in folders %}
++          <li><code>{{ path }}</code><strong>{{ size|disk_size }}</strong></li>
++        {% endfor %}
++      </ul>
++      {% if database and database.table_sizes %}
++        <details class="storage-tables">
++          <summary>Largest readable tables</summary>
++          <ul class="service-list storage-list">
++            {% for schema, table, size in database.table_sizes %}
++              <li><a href="{{ url_for('index', schema=schema, table=table) }}">{{ schema }}.{{ table }}</a>
++                <strong>{{ size }}</strong></li>
++            {% endfor %}
++          </ul>
++        </details>
++      {% endif %}
++    </section>
++    <section>
++      <h2>Services</h2>
++      <ul class="service-list">
++        {% for unit in monitored %}
++          {% set state = units.get(unit, {}) %}
++          <li><span>{{ unit }}</span><span class="secondary">{{ 'Not installed' if state.get('LoadState') == 'not-found' else state.get('ActiveState', 'Unavailable') }}</span>
++          {% if unit in restart_tokens %}
++            <form method="post" action="{{ url_for('restart', unit=unit) }}">
++              <input type="hidden" name="token" value="{{ restart_tokens[unit] }}">
++              <button class="button" type="submit" aria-label="Restart {{ unit }}">Restart</button>
++            </form>
++          {% endif %}</li>
++        {% endfor %}
++      </ul>
++    </section>
++    {% if schedules or schedule_unavailable %}
++    <section>
++      <div class="table-heading">
++        <h2>Parser schedules</h2>
++        {% if run_all_token %}
++          <form method="post" action="{{ url_for('run_all_parsers') }}">
++            <input type="hidden" name="token" value="{{ run_all_token }}">
++            <button class="button" type="submit">Run all parsers</button>
++          </form>
++        {% endif %}
++      </div>
++      {% if schedule_unavailable %}<p>Schedule status is unavailable. Check the parser worker.</p>{% endif %}
++      <ul class="service-list">
++        {% for entry in schedules %}
++          <li>
++            <div>
++              <strong>{{ parser_labels[entry.module] }}</strong>
++              <p class="secondary">
++                {{ entry.status or 'Never run' }}{% if entry.finished %} · {{ entry.finished }}{% endif %}
++                {% if entry.requested > entry.handled %} · Run requested{% endif %}
++              </p>
++            </div>
++            {% if admin_page %}
++              <form class="parser-controls" method="post" action="{{ url_for('update_schedule', module=entry.module) }}">
++                <input type="hidden" name="token" value="{{ entry.token }}">
++                <label for="interval-{{ entry.module }}">Interval</label>
++                <select id="interval-{{ entry.module }}" name="minutes">
++                  {% for minutes in intervals %}<option value="{{ minutes }}"{% if entry.minutes == minutes %} selected{% endif %}>
++                    {{ 'Off' if minutes == 0 else ('Every ' ~ minutes ~ ' min') }}
++                  </option>{% endfor %}
++                </select>
++                <button class="button" type="submit" name="action" value="save">Save</button>
++                <button class="button" type="submit" name="action" value="run">Get new</button>
++              </form>
++            {% else %}
++              <span class="secondary">{{ ('Every ' ~ entry.minutes ~ ' min') if entry.minutes else 'Schedule off' }}</span>
++            {% endif %}
++          </li>
++        {% endfor %}
++      </ul>
++    </section>
++    {% endif %}
++    <section>
++      <h2>Log collection</h2>
++      {% if database and database.datasets %}
++      <ul class="service-list">
++        {% for table, timestamp in database.datasets %}
++          <li><a href="{{ url_for('index', schema='public', table=table) }}">{{ table }}</a>
++            <span class="secondary">{{ timestamp or 'No events yet' }}</span></li>
++        {% endfor %}
++      </ul>
++      <h3>Recent events</h3>
++      <div class="panel scroll" tabindex="0" role="region" aria-label="Recent events">
++        <table>
++          <thead><tr><th>Time</th><th>Dataset</th><th>Source</th><th>Host</th><th>Message</th></tr></thead>
++          <tbody>
++            {% for table, timestamp, source, hostname, message in database.events %}
++            <tr><td>{{ timestamp }}</td><td>{{ table }}</td><td>{{ source }}</td><td>{{ hostname or '—' }}</td><td>{{ message or '—' }}</td></tr>
++            {% else %}<tr><td colspan="5">No events yet.</td></tr>{% endfor %}
++          </tbody>
++        </table>
++      </div>
++      {% else %}
++        <p>{{ 'No readable Endy event tables.' if database else 'PostgreSQL is unavailable.' }}</p>
++      {% endif %}
++    </section>
++  </main>
++</body>
++</html>
 diff --git a/ingestion/install-mail-log.sh b/ingestion/install-mail-log.sh
 new file mode 100644
-index 0000000..a4428b8
+index 0000000..f288013
 --- /dev/null
 +++ b/ingestion/install-mail-log.sh
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,20 @@
 +#!/usr/bin/env bash
 +set -euo pipefail
 +prefix=${ENDY_PREFIX:-"$HOME/.local"}
 +app="$prefix/lib/endy"
 +source_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-+"$app/venv/bin/python" -m pip install 'Flask>=3.1,<4' 'waitress>=3.0.2,<4'
++"$app/venv/bin/python" -m pip install 'Flask>=3.1,<4' 'gunicorn>=23,<27'
 +install -Dm644 "$source_dir/mail_log/app.py" "$app/mail_log/app.py"
-+install -Dm644 "$source_dir/mail_log/templates/log.html" "$app/mail_log/templates/log.html"
 +cat > "$prefix/bin/endy-mail-log" <<'RUN'
 +#!/usr/bin/env bash
 +set -euo pipefail
@@ -113,24 +1909,27 @@ index 0000000..a4428b8
 +if [[ -z ${LOG_DATABASE_URL:-} ]]; then
 +    export LOG_DATABASE_URL="$(cat "$app/local-database")"
 +fi
-+exec "$app/venv/bin/python" "$app/mail_log/app.py"
++export ENDY_KEYLESS="${ENDY_KEYLESS:-1}"
++exec "$app/venv/bin/python" -m gunicorn --chdir "$app/mail_log" \
++    --bind 10.10.10.10:8290 --threads 4 --access-logfile - \
++    --certfile "${ENDY_CERT:?Set ENDY_CERT}" --keyfile "${ENDY_TLS_KEY:?Set ENDY_TLS_KEY}" 'app:create_app()'
 +RUN
 +chmod 755 "$prefix/bin/endy-mail-log"
 diff --git a/ingestion/mail_log/app.py b/ingestion/mail_log/app.py
 new file mode 100644
-index 0000000..2092f29
+index 0000000..e336829
 --- /dev/null
 +++ b/ingestion/mail_log/app.py
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,78 @@
 +import os
 +import re
 +import secrets
-+from pathlib import Path
++from ipaddress import ip_address, ip_network
 +
 +import psycopg
 +from psycopg.rows import dict_row
 +from psycopg.types.json import Jsonb
-+from flask import Flask, request, abort, render_template
++from flask import Flask, request, abort
 +
 +app = Flask(__name__)
 +app.config["MAX_CONTENT_LENGTH"] = 512 * 1024
@@ -141,14 +1940,16 @@ index 0000000..2092f29
 +
 +
 +def setup():
-+    global domains, writer, reader
++    global domains, writer, networks
 +    domains = {d.strip().lower() for d in os.environ["ENDY_DOMAINS"].split(",")}
 +    writer = None if os.getenv("ENDY_KEYLESS") == "1" else os.environ["ENDY_WRITE_KEY"]
-+    reader = os.environ["ENDY_READ_KEY"]
++    networks = [ip_network(n.strip()) for n in os.environ["ENDY_CLIENT_NETWORKS"].split(",")]
++    if any(n.prefixlen == 0 for n in networks):
++        raise ValueError("Specify corporate client subnets")
 +    if not all(re.fullmatch(r"[a-z0-9.-]+", d) for d in domains):
 +        raise ValueError("Supply comma-separated ASCII domains")
-+    if writer == reader or not all(re.fullmatch(r"[!-~]{32,128}", k) for k in ([reader] if writer is None else [writer, reader])):
-+        raise ValueError("Use two distinct random keys of 32–128 printable ASCII characters")
++    if writer is not None and not re.fullmatch(r"[!-~]{32,128}", writer):
++        raise ValueError("Invalid write key")
 +    with connect() as db:
 +        db.execute("""CREATE TABLE IF NOT EXISTS public.endy_mail_log (
 +            id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -166,6 +1967,8 @@ index 0000000..2092f29
 +
 +@app.post("/api/mail")
 +def ingest():
++    if not any(ip_address(request.remote_addr) in network for network in networks):
++        abort(403)
 +    if writer is not None and not secrets.compare_digest(request.headers.get("Authorization", "").encode(),
 +                                  ("Bearer " + writer).encode()):
 +        abort(401)
@@ -193,94 +1996,9 @@ index 0000000..2092f29
 +    return "", 204
 +
 +
-+@app.get("/log")
-+def log():
-+    auth = request.authorization
-+    if not (auth and auth.type == "basic" and auth.username == "endy"
-+            and secrets.compare_digest((auth.password or "").encode(), reader.encode())):
-+        return "Sign in to Endy", 401, {"WWW-Authenticate": 'Basic realm="Endy Log"'}
-+    view = request.args.get("view", "")
-+    clause = {"external": "AND external", "files": "AND files <> '[]'::jsonb"}.get(view, "")
-+    cursor = request.args.get("before", 2**63-1, type=int)
-+    with connect() as db:
-+        rows = db.execute(f"""SELECT id, logged_at AT TIME ZONE 'UTC' AS stamp,
-+            sender, recipients, external, files FROM public.endy_mail_log
-+            WHERE id < %s {clause} ORDER BY id DESC LIMIT 51""", (cursor,)).fetchall()
-+    return render_template("log.html", rows=rows[:50], more=len(rows)>50, view=view), {
-+        "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"}
-+
-+
-+if __name__ == "__main__":
-+    from waitress import serve
++def create_app():
 +    setup()
-+    serve(app, host="127.0.0.1", port=8290)
-diff --git a/ingestion/mail_log/endy-mail.conf b/ingestion/mail_log/endy-mail.conf
-new file mode 100644
-index 0000000..608c1dd
---- /dev/null
-+++ b/ingestion/mail_log/endy-mail.conf
-@@ -0,0 +1,20 @@
-+# Include inside nginx's http block. Replace the example network before use.
-+limit_req_zone $binary_remote_addr zone=endy_mail:10m rate=10r/s;
-+server {
-+    listen 10.10.10.10:8290 ssl;
-+    server_name 10.10.10.10;
-+    ssl_certificate /etc/nginx/tls/endy.crt;
-+    ssl_certificate_key /etc/nginx/tls/endy.key;
-+    ssl_protocols TLSv1.2 TLSv1.3;
-+
-+    location = /api/mail {
-+        allow 192.0.2.0/24; # example only, replace with managed client subnet
-+        deny all;
-+        limit_except POST { deny all; }
-+        limit_req zone=endy_mail burst=50 nodelay;
-+        limit_req_status 429;
-+        client_max_body_size 512k;
-+        proxy_pass http://127.0.0.1:8290;
-+    }
-+    location / { return 404; }
-+}
-diff --git a/ingestion/mail_log/templates/log.html b/ingestion/mail_log/templates/log.html
-new file mode 100644
-index 0000000..3b56d01
---- /dev/null
-+++ b/ingestion/mail_log/templates/log.html
-@@ -0,0 +1,35 @@
-+<!doctype html>
-+<meta charset="utf-8">
-+<meta name="viewport" content="width=device-width, initial-scale=1">
-+<title>Log | Endy</title>
-+<style>
-+body{margin:0;background:#eef3f7;color:#172b3b;font:16px/1.5 system-ui}
-+header{background:#12283c;color:white;padding:16px 5%;font-weight:bold}
-+main{margin:32px auto;width:90%}section{overflow:auto;background:white;border-radius:10px}
-+nav{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:20px}
-+a{color:#18596c;padding:8px 14px;display:inline-block;border-radius:6px}
-+[aria-current]{background:#18596c;color:white;text-decoration:none}
-+table{border-collapse:collapse;width:100%;text-align:left}
-+td,th{padding:14px;border-bottom:1px solid #dee6ed;vertical-align:top;overflow-wrap:anywhere;min-width:9rem}
-+th{background:#f8fafc}strong{color:#993c0a}small{display:block}
-+</style>
-+<header>Endy Service Desk &nbsp; / &nbsp; Log</header>
-+<main><h1>Incoming mail</h1>
-+<nav>{% for key,label in [('','All logged mail'),('external','External senders'),('files','With attachments')] %}
-+<a href="?view={{key}}" {% if view==key %}aria-current="page"{% endif %}>{{label}}</a>{% endfor %}</nav>
-+<section><table>
-+<tr><th>Logged (UTC)<th>Sender<th>Recipients<th>Attachment<th>Format<th>Size (bytes)</tr>
-+{% for row in rows %}
-+{% for f in row.files or [none] %}
-+<tr>{% if loop.first %}
-+<td rowspan="{{loop.length}}">{{row.stamp.strftime('%Y-%m-%d %H:%M:%S')}}<small>#{{row.id}}</small>
-+<td rowspan="{{loop.length}}"><bdi>{{row.sender}}</bdi><small>{% if row.external %}<strong>External</strong>{% else %}Internal{% endif %}</small>
-+<td rowspan="{{loop.length}}"><bdi>{{row.recipients}}</bdi>
-+{% endif %}
-+{% if f %}<td><bdi>{{f.name}}</bdi><td>{{f.mime}}<td>{{'{:,}'.format(f.bytes)}}
-+{% else %}<td colspan="3">No attachments{% endif %}</tr>
-+{% endfor %}
-+{% else %}<tr><td colspan="6">No matching mail yet.</tr>{% endfor %}
-+</table></section>
-+{% if more %}<a href="?view={{view|urlencode}}&amp;before={{rows[-1].id}}">Older messages →</a>{% endif %}
-+</main>
++    return app
 diff --git a/tests/mail.js b/tests/mail.js
 new file mode 100644
 index 0000000..ca1bd71
@@ -345,24 +2063,30 @@ index 0000000..ca1bd71
 +})();
 diff --git a/tests/mail_log.py b/tests/mail_log.py
 new file mode 100644
-index 0000000..f24bdb5
+index 0000000..45b8dc5
 --- /dev/null
 +++ b/tests/mail_log.py
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,66 @@
 +"""Run from repo root with pgserver installed in the test venv."""
 +import os
 +import tempfile
 +from pathlib import Path
 +import pgserver
++from werkzeug.security import generate_password_hash
++from browser.app import create_app
 +from ingestion.mail_log import app
 +
 +with tempfile.TemporaryDirectory() as tmp:
 +    server = pgserver.get_server(Path(tmp))
 +    os.environ.update(ENDY_KEYLESS="0", LOG_DATABASE_URL=server.get_uri(), ENDY_DOMAINS="corp.test,second.test",
-+                      ENDY_WRITE_KEY="w"*32, ENDY_READ_KEY="r"*32)
++                      ENDY_WRITE_KEY="w"*32, ENDY_CLIENT_NETWORKS="127.0.0.1/32",
++                      BROWSER_DATABASE_URL=server.get_uri(), BROWSER_USERNAME="endy",
++                      BROWSER_PASSWORD_HASH=generate_password_hash("r"*32))
 +    app.setup()
 +    app.setup()
 +    client = app.app.test_client()
++    portal = create_app().test_client()
++    url = "/?schema=public&table=endy_mail_log"
 +    view = ("endy", "r"*32)
 +    headers = {"Authorization":"Bearer " + "w"*32}
 +    data = dict(id="00000000-0000-4000-a000-000000000001", sender="a@CORP.test",
@@ -372,14 +2096,15 @@ index 0000000..f24bdb5
 +        return client.post("/api/mail", headers=headers, json=data).status_code
 +
 +    def read(query=""):
-+        response = client.get("/log"+query, auth=view)
++        response = portal.get(url+query.replace("?", "&"), auth=view)
 +        assert response.status_code == 200
 +        return response.text
 +
-+    assert client.get("/log").status_code == 401
-+    assert client.get("/log", auth=("endy","w"*32)).status_code == 401
++    assert client.get("/log").status_code == 404
++    assert portal.get(url).status_code == 401
++    assert portal.get(url, auth=("endy","w"*32)).status_code == 401
 +    assert client.post("/api/mail", json=data).status_code == 401
-+    assert send() == 204 and "No matching" in read()
++    assert send() == 204 and "No rows" in read()
 +    data["sender"] = "a@evilcorp.test"
 +    assert send() == send() == 204
 +    assert read("?view=external").count(data["sender"]) == 1
@@ -398,8 +2123,14 @@ index 0000000..f24bdb5
 +    app.setup()
 +    data.update(id=data["id"][:-1]+"3", sender="test@outside.test")
 +    assert client.post("/api/mail", json=data).status_code == 204
-+    assert client.get("/log").status_code == 401
++    assert client.get("/log").status_code == 404
++    assert portal.get(url).status_code == 401
 +    assert data["sender"] in read("?view=external")
++    assert client.post("/api/mail", json=data, environ_base={"REMOTE_ADDR":"192.0.2.1"}).status_code == 403
++    assert "Mail logs" in read()
++    assert "abc.txt" in read("?q=abc&start=2020-01-01T00:00")
++    csv = portal.get(url+"&download=csv&view=external",auth=view)
++    assert csv.status_code == 200 and b"test@outside.test" in csv.data and b"second.test" not in csv.data
 +    server.cleanup()
 +    print("Mail Log PostgreSQL checks passed")
 diff --git a/thunderbird/background.js b/thunderbird/background.js
