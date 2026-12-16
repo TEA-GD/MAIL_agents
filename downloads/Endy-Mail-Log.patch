@@ -24,10 +24,10 @@ index b22f2e3..efab220 100644
           connectionString="Data Source=(LocalDB)\MSSQLLocalDB;Initial Catalog=EndyFroDemo;Integrated Security=True" />
 diff --git a/MAIL-LOG.md b/MAIL-LOG.md
 new file mode 100644
-index 0000000..47327a5
+index 0000000..c178f51
 --- /dev/null
 +++ b/MAIL-LOG.md
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,87 @@
 +# Mail logs in the Endy portal
 +
 +The existing Linux Endy Log Browser handles sign-in. The upload service needs no dashboard password or nginx.
@@ -46,10 +46,14 @@ index 0000000..47327a5
 +
 +```ini
 +ENDY_DOMAINS=company.example
-+ENDY_CLIENT_NETWORKS=10.10.10.0/24
++ENDY_CLIENT_NETWORKS=any
 +```
 +
-+Domains classify From addresses. Networks restrict uploads by direct client IP. Both accept comma-separated lists. Configure the firewall for the same networks. Allowed clients can fabricate events. Version 1.3 uses plain HTTP without TLS. Anyone on the traffic path can read or modify addresses and attachment metadata. Upgrade both the receiver and the extension together. Earlier HTTPS clients cannot connect. Clear the old certificate settings from the service environment. Drain pending uploads before switching if they must remain encrypted.
++Domains classify From addresses. Set ENDY_CLIENT_NETWORKS=any to accept any source that can reach the listener. No workstation registration is required. Keep TCP 8290 accessible only inside your corporate network. Any reachable client can submit fabricated records without a plugin. For application filtering, replace any with a comma-separated list of CIDRs such as 10.10.10.0/24.
++
++On an existing 1.3 installation run `bash ingestion/install-mail-log.sh --receiver-only` instead of a full install to preserve the customized listener. Edit mail-log.env and restart endy-mail-log. The plugin still requires 10.10.10.10:8290 to route to that listener.
++
++Version 1.3 uses plain HTTP without TLS. Anyone on the traffic path can read or modify addresses and attachment metadata. Upgrade both the receiver and the extension together. Earlier HTTPS clients cannot connect. Clear the old certificate settings from the service environment. Drain pending uploads before switching if they must remain encrypted.
 +
 +```bash
 +chmod 600 ~/.config/endy/mail-log.env
@@ -1889,15 +1893,24 @@ index 0000000..460164f
 +</html>
 diff --git a/ingestion/install-mail-log.sh b/ingestion/install-mail-log.sh
 new file mode 100644
-index 0000000..8de439f
+index 0000000..d3678ce
 --- /dev/null
 +++ b/ingestion/install-mail-log.sh
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,29 @@
 +#!/usr/bin/env bash
 +set -euo pipefail
 +prefix=${ENDY_PREFIX:-"$HOME/.local"}
 +app="$prefix/lib/endy"
 +source_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
++if [[ ${1:-} == --receiver-only ]]; then
++    # Preserve the installed launcher, including any custom bind address.
++    [[ -x "$prefix/bin/endy-mail-log" && -f "$app/mail_log/app.py" ]] || {
++        echo "Install the mail receiver first." >&2
++        exit 1
++    }
++    install -m644 "$source_dir/mail_log/app.py" "$app/mail_log/app.py"
++    exit 0
++fi
 +"$app/venv/bin/python" -m pip install 'Flask>=3.1,<4' 'gunicorn>=23,<27'
 +install -Dm644 "$source_dir/mail_log/app.py" "$app/mail_log/app.py"
 +cat > "$prefix/bin/endy-mail-log" <<'RUN'
@@ -1915,10 +1928,10 @@ index 0000000..8de439f
 +chmod 755 "$prefix/bin/endy-mail-log"
 diff --git a/ingestion/mail_log/app.py b/ingestion/mail_log/app.py
 new file mode 100644
-index 0000000..e336829
+index 0000000..c4dd468
 --- /dev/null
 +++ b/ingestion/mail_log/app.py
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,81 @@
 +import os
 +import re
 +import secrets
@@ -1941,8 +1954,11 @@ index 0000000..e336829
 +    global domains, writer, networks
 +    domains = {d.strip().lower() for d in os.environ["ENDY_DOMAINS"].split(",")}
 +    writer = None if os.getenv("ENDY_KEYLESS") == "1" else os.environ["ENDY_WRITE_KEY"]
-+    networks = [ip_network(n.strip()) for n in os.environ["ENDY_CLIENT_NETWORKS"].split(",")]
-+    if any(n.prefixlen == 0 for n in networks):
++    sources = os.environ["ENDY_CLIENT_NETWORKS"].strip()
++    networks = None if sources.lower() == "any" else [
++        ip_network(n.strip()) for n in sources.split(",")
++    ]
++    if networks is not None and any(n.prefixlen == 0 for n in networks):
 +        raise ValueError("Specify corporate client subnets")
 +    if not all(re.fullmatch(r"[a-z0-9.-]+", d) for d in domains):
 +        raise ValueError("Supply comma-separated ASCII domains")
@@ -1965,7 +1981,7 @@ index 0000000..e336829
 +
 +@app.post("/api/mail")
 +def ingest():
-+    if not any(ip_address(request.remote_addr) in network for network in networks):
++    if networks is not None and not any(ip_address(request.remote_addr) in network for network in networks):
 +        abort(403)
 +    if writer is not None and not secrets.compare_digest(request.headers.get("Authorization", "").encode(),
 +                                  ("Bearer " + writer).encode()):
@@ -2061,10 +2077,10 @@ index 0000000..2d389c4
 +})();
 diff --git a/tests/mail_log.py b/tests/mail_log.py
 new file mode 100644
-index 0000000..45b8dc5
+index 0000000..1aee84c
 --- /dev/null
 +++ b/tests/mail_log.py
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,72 @@
 +"""Run from repo root with pgserver installed in the test venv."""
 +import os
 +import tempfile
@@ -2129,6 +2145,12 @@ index 0000000..45b8dc5
 +    assert "abc.txt" in read("?q=abc&start=2020-01-01T00:00")
 +    csv = portal.get(url+"&download=csv&view=external",auth=view)
 +    assert csv.status_code == 200 and b"test@outside.test" in csv.data and b"second.test" not in csv.data
++    os.environ["ENDY_CLIENT_NETWORKS"] = "any"
++    app.setup()
++    for number, source in enumerate(["192.0.2.1", "10.81.4.7", "172.16.3.9"], 4):
++        data.update(id=data["id"][:-1]+str(number), sender=f"user{number}@outside.test")
++        assert client.post("/api/mail", json=data, environ_base={"REMOTE_ADDR":source}).status_code == 204
++        assert data["sender"] in read("?view=external")
 +    server.cleanup()
 +    print("Mail Log PostgreSQL checks passed")
 diff --git a/thunderbird/background.js b/thunderbird/background.js

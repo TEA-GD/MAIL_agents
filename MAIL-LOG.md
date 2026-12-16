@@ -16,10 +16,14 @@ Replace these examples with your actual settings.
 
 ```ini
 ENDY_DOMAINS=company.example
-ENDY_CLIENT_NETWORKS=10.10.10.0/24
+ENDY_CLIENT_NETWORKS=any
 ```
 
-Domains classify From addresses. Networks restrict uploads by direct client IP. Both accept comma-separated lists. Configure the firewall for the same networks. Allowed clients can fabricate events. Version 1.3 uses plain HTTP without TLS. Anyone on the traffic path can read or modify addresses and attachment metadata. Upgrade both the receiver and the extension together. Earlier HTTPS clients cannot connect. Clear the old certificate settings from the service environment. Drain pending uploads before switching if they must remain encrypted.
+Domains classify From addresses. Set ENDY_CLIENT_NETWORKS=any to accept any source that can reach the listener. No workstation registration is required. Keep TCP 8290 accessible only inside your corporate network. Any reachable client can submit fabricated records without a plugin. For application filtering, replace any with a comma-separated list of CIDRs such as 10.10.10.0/24.
+
+On an existing 1.3 installation run `bash ingestion/install-mail-log.sh --receiver-only` instead of a full install to preserve the customized listener. Edit mail-log.env and restart endy-mail-log. The plugin still requires 10.10.10.10:8290 to route to that listener.
+
+Version 1.3 uses plain HTTP without TLS. Anyone on the traffic path can read or modify addresses and attachment metadata. Upgrade both the receiver and the extension together. Earlier HTTPS clients cannot connect. Clear the old certificate settings from the service environment. Drain pending uploads before switching if they must remain encrypted.
 
 ```bash
 chmod 600 ~/.config/endy/mail-log.env

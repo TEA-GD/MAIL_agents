@@ -20,8 +20,11 @@ def setup():
     global domains, writer, networks
     domains = {d.strip().lower() for d in os.environ["ENDY_DOMAINS"].split(",")}
     writer = None if os.getenv("ENDY_KEYLESS") == "1" else os.environ["ENDY_WRITE_KEY"]
-    networks = [ip_network(n.strip()) for n in os.environ["ENDY_CLIENT_NETWORKS"].split(",")]
-    if any(n.prefixlen == 0 for n in networks):
+    sources = os.environ["ENDY_CLIENT_NETWORKS"].strip()
+    networks = None if sources.lower() == "any" else [
+        ip_network(n.strip()) for n in sources.split(",")
+    ]
+    if networks is not None and any(n.prefixlen == 0 for n in networks):
         raise ValueError("Specify corporate client subnets")
     if not all(re.fullmatch(r"[a-z0-9.-]+", d) for d in domains):
         raise ValueError("Supply comma-separated ASCII domains")
@@ -44,7 +47,7 @@ def valid(value, limit):
 
 @app.post("/api/mail")
 def ingest():
-    if not any(ip_address(request.remote_addr) in network for network in networks):
+    if networks is not None and not any(ip_address(request.remote_addr) in network for network in networks):
         abort(403)
     if writer is not None and not secrets.compare_digest(request.headers.get("Authorization", "").encode(),
                                   ("Bearer " + writer).encode()):

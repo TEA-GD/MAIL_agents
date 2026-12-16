@@ -62,5 +62,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "abc.txt" in read("?q=abc&start=2020-01-01T00:00")
     csv = portal.get(url+"&download=csv&view=external",auth=view)
     assert csv.status_code == 200 and b"test@outside.test" in csv.data and b"second.test" not in csv.data
+    os.environ["ENDY_CLIENT_NETWORKS"] = "any"
+    app.setup()
+    for number, source in enumerate(["192.0.2.1", "10.81.4.7", "172.16.3.9"], 4):
+        data.update(id=data["id"][:-1]+str(number), sender=f"user{number}@outside.test")
+        assert client.post("/api/mail", json=data, environ_base={"REMOTE_ADDR":source}).status_code == 204
+        assert data["sender"] in read("?view=external")
     server.cleanup()
     print("Mail Log PostgreSQL checks passed")

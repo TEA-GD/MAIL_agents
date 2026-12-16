@@ -3,6 +3,15 @@ set -euo pipefail
 prefix=${ENDY_PREFIX:-"$HOME/.local"}
 app="$prefix/lib/endy"
 source_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+if [[ ${1:-} == --receiver-only ]]; then
+    # Preserve the installed launcher, including any custom bind address.
+    [[ -x "$prefix/bin/endy-mail-log" && -f "$app/mail_log/app.py" ]] || {
+        echo "Install the mail receiver first." >&2
+        exit 1
+    }
+    install -m644 "$source_dir/mail_log/app.py" "$app/mail_log/app.py"
+    exit 0
+fi
 "$app/venv/bin/python" -m pip install 'Flask>=3.1,<4' 'gunicorn>=23,<27'
 install -Dm644 "$source_dir/mail_log/app.py" "$app/mail_log/app.py"
 cat > "$prefix/bin/endy-mail-log" <<'RUN'
