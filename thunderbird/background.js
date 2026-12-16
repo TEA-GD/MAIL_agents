@@ -1,11 +1,32 @@
 const storage = messenger.storage.local;
 const clean = value => (value || "").replace(/[\x00-\x1f]/g, " ").trim();
 
+// Diagnostics contain no addresses, filenames, subjects or message IDs.
+const trace = text => console.info("[Endy] " + text);
+const warn = text => console.warn("[Endy] " + text);
+
+async function senderAddress(author) {
+  try {
+    const authors = await messenger.messengerUtilities.parseMailboxString(author);
+    return authors.length === 1 && authors[0].email || "Unknown sender";
+  } catch {
+    warn("Address parser unavailable. Using simple From parsing.");
+    const matches = clean(author).match(/[^\s<>,@"()]+@[^\s<>,@"()]+/g);
+    return matches?.length === 1 ? matches[0] : "Unknown sender";
+  }
+}
+
 async function report(message) {
-  const authors = await messenger.messengerUtilities.parseMailboxString(message.author);
-  const sender = authors.length === 1 && authors[0].email || "Unknown sender";
-  const recipients = [...message.recipients, ...message.ccList].map(clean).join(", ");
-  const attachments = await messenger.messages.listAttachments(message.id);
+  const sender = await senderAddress(message.author);
+  const recipients = [...(message.recipients || []), ...(message.ccList || [])].map(clean).join(", ");
+  let attachments;
+  try {
+    attachments = await messenger.messages.listAttachments(message.id);
+  } catch {
+    warn("Attachment lookup failed. Retrying in 2 seconds.");
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    attachments = await messenger.messages.listAttachments(message.id);
+  }
   return {
     id: crypto.randomUUID(), sender: clean(sender), recipients: recipients || "Undisclosed",
     files: attachments.map(file => ({
@@ -28,11 +49,12 @@ async function flush() {
         headers:{"Content-Type":"application/json"},
         body:JSON.stringify(pending[0])
       });
+      trace("POST /api/mail HTTP " + response.status);
       if ([400,413].includes(response.status)) {
-        console.warn("Endy rejected a report for format or size.");
+        warn("Server rejected a report for format or size.");
       } else if (response.status !== 204) throw Error();
-    } catch {
-      console.warn("Endy upload paused. Check server and network.");
+    } catch (error) {
+      warn("Upload paused (" + error.name + "). Report queued for retry.");
       return;
     }
     pending.shift();
@@ -42,17 +64,22 @@ async function flush() {
 
 async function receive(folder, page) {
   const account = await messenger.accounts.getDefault(false);
-  if (!account?.id || account.id !== folder.accountId) return;
+  if (!account?.id) return warn("Skipped mail: no default account.");
+  if (!folder?.accountId) return warn("Skipped mail: folder has no account ID.");
+  if (account.id !== folder.accountId) return warn("Skipped mail: folder belongs to a different account.");
+  trace("New mail on default account.");
   const key = "pending:" + account.id;
   while (page) {
     for (const message of page.messages) {
+      let stage = "Reading message metadata";
       try {
         const item = await report(message);
+        stage = "Saving report";
         const pending = (await storage.get(key))[key] || [];
         pending.push(item);
         await storage.set({[key]:pending});
-      } catch {
-        console.warn("Endy could not read or queue a message.");
+      } catch (error) {
+        warn(stage + " failed (" + error.name + ").");
       }
     }
     page = page.id ? await messenger.messages.continueList(page.id) : null;
@@ -72,9 +99,13 @@ let tail = storage.get(null).then(async state => {
 });
 function schedule(task) {
   const result = tail.then(task);
-  tail = result.catch(() => console.warn("Endy mail processing failed"));
+  tail = result.catch(error => warn("Account, storage or message list failure (" + error.name + ")."));
   return result;
 }
-messenger.messages.onNewMailReceived.addListener((folder, page) => schedule(() => receive(folder, page)));
+messenger.messages.onNewMailReceived.addListener((folder, page) => {
+  trace("Thunderbird delivered a new-mail event.");
+  return schedule(() => receive(folder, page));
+});
 messenger.alarms.onAlarm.addListener(() => schedule(flush));
 messenger.alarms.create("retry", {periodInMinutes:5});
+trace("1.3.1 listening for new mail.");

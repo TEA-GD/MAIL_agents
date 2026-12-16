@@ -85,3 +85,7 @@ Uploads retry every five minutes with the same event ID. Queued reports remain i
 ## Developer checks
 
 Run `node tests/mail.js` with Node 22+ for simulated extension events. With Flask, psycopg[binary] and pgserver installed run `PYTHONPATH=.:browser python tests/mail_log.py` for isolated PostgreSQL tests.
+
+### Troubleshoot a missing report in 1.3.1
+
+Open Thunderbird's Error Console (Ctrl+Shift+J on Windows), enable information and warnings, and filter for [Endy]. Restart the add-on by disabling and enabling it. Confirm the listening line, then receive a fresh external message in the default Inbox. The console shows event delivery, account skips, metadata failures and HTTP status without printing addresses or filenames. A 204 indicates acceptance. Internal mail without files is discarded by design. Use an external test message with a small attachment to check storage. A different account or special folder can prevent reporting. Previously received messages are not scanned.

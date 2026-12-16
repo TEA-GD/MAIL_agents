@@ -52,5 +52,15 @@ require("../thunderbird/background.js");
   assert.equal(sent.length,3);
   await receive({accountId:"other"},{messages:[msg]});
   assert.equal(sent.length,4);
+  delete messenger.messengerUtilities;
+  let attempts = 0;
+  messenger.messages.listAttachments = async () => {
+    if (++attempts === 1) throw Error("Not ready");
+    return [];
+  };
+  await receive({accountId:"other"},{messages:[{...msg,ccList:undefined}]});
+  assert.equal(attempts,2);
+  assert.equal(sent[4].sender,"a@external.test");
+  assert.equal(sent[4].recipients,"b@corp.test");
   console.log("Simulated Thunderbird checks passed");
 })();
