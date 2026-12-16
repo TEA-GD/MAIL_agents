@@ -1,1 +1,32 @@
 # MAIL_agents
+## Endy Mail Log
+
+[Installation guide](MAIL-LOG.md) · [Download the Thunderbird 140+ extension](downloads/Endy-Mail-Log.xpi?raw=true) · [Endy integration patch](downloads/Endy-Mail-Log.patch) · [Original source bundle](downloads/Endy-source.zip)
+
+The [Thunderbird extension](thunderbird/) reports incoming mail metadata for a selected account. The [PostgreSQL Log module](ingestion/mail_log/) displays external messages and mail with attachments. Configure internal domains and separate upload and viewer keys before use.
+
+## Endy integration reference
+
+A small browser-based incident queue built with ASP.NET Web Forms and C#. The page can be edited with the Visual Studio Web Forms designer.
+
+## Run on Windows
+
+1. In Visual Studio Installer, install the **ASP.NET and web development** workload, the **.NET Framework 4.8 targeting pack**, and **SQL Server Express LocalDB**.
+2. Clone this repository and open **EndyFro.sln** in Visual Studio 2022.
+3. Select **IIS Express** and press **F5**. If Visual Studio asks for a start page, right-click **Default.aspx** and choose **Set as Start Page**.
+
+The first run creates the **EndyFroDemo** database on `(LocalDB)\MSSQLLocalDB` using your Windows account. It inserts three sample incidents. Use the search and status fields to filter the latest 100 matching rows. Use **Add incident** to save a new row that persists across app restarts. You can inspect the database in **View → SQL Server Object Explorer** by connecting to `(LocalDB)\MSSQLLocalDB` and opening **EndyFroDemo → Tables → dbo.Incidents**.
+
+## Edit the page visually
+
+Open **Default.aspx** in Solution Explorer and select **Design** or **Split**. Open **View → Toolbox** to drag Web Forms controls into the server form. Select a control and press **F4** to edit its properties. The grid fills from the database when the app runs. The C# event handlers are in **Default.aspx.cs**.
+
+This demo uses SQL Server Express LocalDB. Moving it to PostgreSQL would involve changing the data access in **IncidentDatabase.cs** and supplying a PostgreSQL connection string on the server. The root **index.html** is the original static prototype.
+
+## Log ingestion
+
+See [Import system logs into PostgreSQL](ingestion/README.md).
+
+## Log · Thunderbird
+
+[Install the Endy Mail Log module and add-on](MAIL-LOG.md) to review incoming external mail and attachments in the Endy PostgreSQL database.

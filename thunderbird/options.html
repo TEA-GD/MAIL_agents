@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Endy Mail Log</title>
+<style>
+body{max-width:34rem;margin:4rem auto;font:16px/1.6 system-ui;color:#12283c}
+input,select,button{display:block;font:inherit;padding:.5rem;margin-bottom:1rem;width:100%;box-sizing:border-box}
+button{background:#18596c;color:white;border:none;cursor:pointer}
+</style>
+<h1>Endy Mail Log</h1>
+<p>Send new mail sender, visible To/Cc addresses and attachment names, MIME types and sizes to Endy for classification. Message bodies and file contents stay out of the report. The key and pending reports are stored in this Thunderbird profile.</p>
+<form>
+<label>Account<select required id="account"></select></label>
+<label>Endy server origin<input required type="url" id="server" placeholder="https://endy.example.org"></label>
+<label>Upload key<input required type="password" id="token" minlength="32" maxlength="128"></label>
+<button>Enable reporting</button>
+</form>
+<button id="stop">Disable and clear pending reports</button>
+<p role="status" id="state"></p>
+<script src="options.js"></script>

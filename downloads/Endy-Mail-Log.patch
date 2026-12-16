@@ -1,0 +1,511 @@
+diff --git a/EndyFro.Portal/Default.aspx b/EndyFro.Portal/Default.aspx
+index dc348a2..6894c80 100644
+--- a/EndyFro.Portal/Default.aspx
++++ b/EndyFro.Portal/Default.aspx
+@@ -8,7 +8,7 @@
+     <link rel="stylesheet" href="Site.css" />
+ </head>
+ <body>
+-    <header>Endy Service Desk</header>
++    <header>Endy Service Desk <a style="float:right;color:white" href="<%: System.Configuration.ConfigurationManager.AppSettings["MailLogUrl"] %>">Log</a></header>
+     <main>
+         <h1>Incident queue</h1>
+         <form id="PortalForm" runat="server">
+diff --git a/EndyFro.Portal/Web.config b/EndyFro.Portal/Web.config
+index 2b56671..1f0c3f0 100644
+--- a/EndyFro.Portal/Web.config
++++ b/EndyFro.Portal/Web.config
+@@ -1,5 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <configuration>
++  <appSettings><add key="MailLogUrl" value="http://127.0.0.1:8290/log" /></appSettings>
+   <connectionStrings>
+     <add name="Incidents" providerName="System.Data.SqlClient"
+          connectionString="Data Source=(LocalDB)\MSSQLLocalDB;Initial Catalog=EndyFroDemo;Integrated Security=True" />
+diff --git a/MAIL-LOG.md b/MAIL-LOG.md
+new file mode 100644
+index 0000000..1a8235a
+--- /dev/null
++++ b/MAIL-LOG.md
+@@ -0,0 +1,35 @@
++# Endy Log for Thunderbird 140+
++
++## Install the server
++
++Use the Linux Endy PostgreSQL installation in ingestion/README.md. For a new installation run `bash ingestion/install-endy.sh` first with a running PostgreSQL server. From this checkout run the following as the Endy service user. Keep the same ENDY_PREFIX and LOG_DATABASE_URL overrides if used.
++
++```bash
++bash ingestion/install-mail-log.sh
++export ENDY_DOMAINS="company.example,branch.company.example"
++export ENDY_WRITE_KEY="$(openssl rand -hex 32)"
++export ENDY_READ_KEY="$(openssl rand -hex 32)"
++"${ENDY_PREFIX:-$HOME/.local}/bin/endy-mail-log"
++```
++
++Replace the example domains. Generate keys once and save both securely before closing the shell. For ongoing use supply these variables through a protected service environment and supervise the launcher. The launcher creates public.endy_mail_log automatically. Use a separate reader key and only give the upload key to authorized profiles.
++
++Open http://127.0.0.1:8290/log on the server. Sign in as **endy** with ENDY_READ_KEY. The Web Forms **Log** link uses this local address by default. For other machines reverse proxy /log and /api/mail over trusted HTTPS to 127.0.0.1:8290, forward Authorization, restrict network access and set MailLogUrl in EndyFro.Portal/Web.config to the full HTTPS /log URL. The Web Forms demo and its LocalDB database are optional.
++
++## Connect Thunderbird
++
++1. In Add-ons and Themes use the gear menu, Install Add-on From File, then choose Endy-Mail-Log.xpi. To rebuild from the source root run `(cd thunderbird && zip ../Endy-Mail-Log.xpi manifest.json *.js *.html)`.
++2. In the add-on preferences select the authorized receiving account. Enter the server origin such as https://endy.example.org or http://127.0.0.1:8290 on the same computer. Enter ENDY_WRITE_KEY and enable reporting. Approve access to the server. Use a dedicated hostname since host permissions cover all ports.
++3. Receive a test message from an outside address and another from an internal address with two files. Refresh Log. Check External senders and With attachments. An internal message without files should not appear. Reopen preferences to check pending uploads or errors.
++
++## Scope and handling
++
++Only new mail surfaced by Thunderbird's default onNewMailReceived event for the selected account is covered. No history import. Thunderbird can skip junk and special folders. Use one reporting profile per mailbox to avoid duplicate reports. The time shown is server ingestion time in UTC. Sender is the reported From address, not a verified identity. Missing or ambiguous addresses count as external. Internal matches are exact, case insensitive and require listing subdomains separately. Recipients are visible To and Cc headers. A hidden delivery address may be unavailable.
++
++The server receives metadata for all new messages and discards internal messages without attachments. Files are those returned by Thunderbird listAttachments, with reported MIME type and byte size. No body, subject or file payload is uploaded. Protect the Thunderbird profile (local key and pending metadata) and PostgreSQL backups. All viewers with the reader key see every logged account. Arrange retention and authorized monitoring before deployment. Records remain until removed by a database administrator.
++
++Uploads retry every five minutes with the same event ID. Disabling clears pending data. Local storage exhaustion, unreadable mail or rejected reports can cause gaps. Limits include 512 KiB per request and 500 files per message. This is a client-side activity log, not a guaranteed delivery audit.
++
++## Developer checks
++
++Run `node tests/mail.js` with Node 22+ for simulated extension events. With Flask, psycopg[binary] and pgserver installed run `PYTHONPATH=. python tests/mail_log.py` for isolated PostgreSQL tests.
+diff --git a/README.md b/README.md
+index 890be8e..c5b3b30 100644
+--- a/README.md
++++ b/README.md
+@@ -19,3 +19,7 @@ This demo uses SQL Server Express LocalDB. Moving it to PostgreSQL would involve
+ ## Log ingestion
+ 
+ See [Import system logs into PostgreSQL](ingestion/README.md).
++
++## Log · Thunderbird
++
++[Install the Endy Mail Log module and add-on](MAIL-LOG.md) to review incoming external mail and attachments in the Endy PostgreSQL database.
+diff --git a/ingestion/install-mail-log.sh b/ingestion/install-mail-log.sh
+new file mode 100644
+index 0000000..2190a37
+--- /dev/null
++++ b/ingestion/install-mail-log.sh
+@@ -0,0 +1,18 @@
++#!/usr/bin/env bash
++set -euo pipefail
++prefix=${ENDY_PREFIX:-"$HOME/.local"}
++app="$prefix/lib/endy"
++source_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
++"$app/venv/bin/python" -m pip install 'Flask>=3.1,<4' 'waitress>=3.0.2,<4'
++install -Dm644 "$source_dir/mail_log/app.py" "$app/mail_log/app.py"
++install -Dm644 "$source_dir/mail_log/templates/log.html" "$app/mail_log/templates/log.html"
++cat > "$prefix/bin/endy-mail-log" <<'RUN'
++#!/usr/bin/env bash
++set -euo pipefail
++app=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/endy
++if [[ -z ${LOG_DATABASE_URL:-} ]]; then
++    export LOG_DATABASE_URL="$(cat "$app/local-database")"
++fi
++exec "$app/venv/bin/python" "$app/mail_log/app.py"
++RUN
++chmod 755 "$prefix/bin/endy-mail-log"
+diff --git a/ingestion/mail_log/app.py b/ingestion/mail_log/app.py
+new file mode 100644
+index 0000000..1830d71
+--- /dev/null
++++ b/ingestion/mail_log/app.py
+@@ -0,0 +1,92 @@
++import os
++import re
++import secrets
++from pathlib import Path
++
++import psycopg
++from psycopg.rows import dict_row
++from psycopg.types.json import Jsonb
++from flask import Flask, request, abort, render_template
++
++app = Flask(__name__)
++app.config["MAX_CONTENT_LENGTH"] = 512 * 1024
++
++
++def connect():
++    return psycopg.connect(os.environ["LOG_DATABASE_URL"], row_factory=dict_row)
++
++
++def setup():
++    global domains, writer, reader
++    domains = {d.strip().lower() for d in os.environ["ENDY_DOMAINS"].split(",")}
++    writer = os.environ["ENDY_WRITE_KEY"]
++    reader = os.environ["ENDY_READ_KEY"]
++    if not all(re.fullmatch(r"[a-z0-9.-]+", d) for d in domains):
++        raise ValueError("Supply comma-separated ASCII domains")
++    if writer == reader or not all(re.fullmatch(r"[!-~]{32,128}", k) for k in (writer, reader)):
++        raise ValueError("Use two distinct random keys of 32–128 printable ASCII characters")
++    with connect() as db:
++        db.execute("""CREATE TABLE IF NOT EXISTS public.endy_mail_log (
++            id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
++            event_id uuid UNIQUE NOT NULL,
++            logged_at timestamptz NOT NULL DEFAULT now(),
++            sender text NOT NULL, recipients text NOT NULL,
++            external boolean NOT NULL, files jsonb NOT NULL
++        )""")
++
++
++def valid(value, limit):
++    return isinstance(value, str) and 0 < len(value) <= limit and all(
++        ord(c) >= 32 and not 0xd800 <= ord(c) <= 0xdfff for c in value)
++
++
++@app.post("/api/mail")
++def ingest():
++    if not secrets.compare_digest(request.headers.get("Authorization", "").encode(),
++                                  ("Bearer " + writer).encode()):
++        abort(401)
++    data = request.get_json()
++    if not isinstance(data, dict) or set(data) != {"id", "sender", "recipients", "files"}:
++        abort(400)
++    sender, files = data["sender"], data["files"]
++    if not (valid(data["id"], 36) and re.fullmatch(r"[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}", data["id"])
++            and valid(sender, 512) and valid(data["recipients"], 32768)
++            and isinstance(files, list) and len(files) <= 500):
++        abort(400)
++    for f in files:
++        if not (isinstance(f, dict) and set(f) == {"name", "mime", "bytes"}
++                and valid(f["name"], 1024) and valid(f["mime"], 256)
++                and type(f["bytes"]) is int and 0 <= f["bytes"] < 2**53):
++            abort(400)
++    external = not (re.fullmatch(r"[^@\s<>]+@[^@\s<>]+", sender)
++                    and sender.rsplit("@", 1)[1].lower() in domains)
++    if external or files:
++        with connect() as db:
++            db.execute("""INSERT INTO public.endy_mail_log
++                (event_id, sender, recipients, external, files)
++                VALUES (%s,%s,%s,%s,%s) ON CONFLICT (event_id) DO NOTHING""",
++                       (data["id"], sender, data["recipients"], external, Jsonb(files)))
++    return "", 204
++
++
++@app.get("/log")
++def log():
++    auth = request.authorization
++    if not (auth and auth.type == "basic" and auth.username == "endy"
++            and secrets.compare_digest((auth.password or "").encode(), reader.encode())):
++        return "Sign in to Endy", 401, {"WWW-Authenticate": 'Basic realm="Endy Log"'}
++    view = request.args.get("view", "")
++    clause = {"external": "AND external", "files": "AND files <> '[]'::jsonb"}.get(view, "")
++    cursor = request.args.get("before", 2**63-1, type=int)
++    with connect() as db:
++        rows = db.execute(f"""SELECT id, logged_at AT TIME ZONE 'UTC' AS stamp,
++            sender, recipients, external, files FROM public.endy_mail_log
++            WHERE id < %s {clause} ORDER BY id DESC LIMIT 51""", (cursor,)).fetchall()
++    return render_template("log.html", rows=rows[:50], more=len(rows)>50, view=view), {
++        "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"}
++
++
++if __name__ == "__main__":
++    from waitress import serve
++    setup()
++    serve(app, host="127.0.0.1", port=8290)
+diff --git a/ingestion/mail_log/templates/log.html b/ingestion/mail_log/templates/log.html
+new file mode 100644
+index 0000000..554f5f9
+--- /dev/null
++++ b/ingestion/mail_log/templates/log.html
+@@ -0,0 +1,35 @@
++<!doctype html>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<title>Log | Endy</title>
++<style>
++body{margin:0;background:#eef3f7;color:#172b3b;font:16px/1.5 system-ui}
++header{background:#12283c;color:white;padding:16px 5%;font-weight:bold}
++main{margin:32px auto;width:90%}section{overflow:auto;background:white;border-radius:10px}
++nav{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:20px}
++a{color:#18596c;padding:8px 14px;display:inline-block;border-radius:6px}
++[aria-current]{background:#18596c;color:white;text-decoration:none}
++table{border-collapse:collapse;width:100%;text-align:left}
++td,th{padding:14px;border-bottom:1px solid #dee6ed;vertical-align:top;overflow-wrap:anywhere;min-width:9rem}
++th{background:#f8fafc}strong{color:#993c0a}small{display:block}
++</style>
++<header>Endy Service Desk &nbsp; / &nbsp; Log</header>
++<main><h1>Incoming mail</h1>
++<nav>{% for key,label in [('','All logged mail'),('external','External senders'),('files','With attachments')] %}
++<a href="?view={{key}}" {% if view==key %}aria-current="page"{% endif %}>{{label}}</a>{% endfor %}</nav>
++<section><table>
++<tr><th>Logged (UTC)<th>Sender<th>Recipients<th>Attachment<th>Format<th>Size (bytes)</tr>
++{% for row in rows %}
++{% for f in row.files or [none] %}
++<tr>{% if loop.first %}
++<td rowspan="{{loop.length}}">{{row.stamp.strftime('%Y-%m-%d %H:%M:%S')}}<small>#{{row.id}}</small>
++<td rowspan="{{loop.length}}"><bdi>{{row.sender}}</bdi><small>{% if row.external %}<strong>External</strong>{% else %}Internal{% endif %}</small>
++<td rowspan="{{loop.length}}"><bdi>{{row.recipients}}</bdi>
++{% endif %}
++{% if f %}<td><bdi>{{f.name}}</bdi><td>{{f.mime}}<td>{{'{:,}'.format(f.bytes)}}
++{% else %}<td colspan="3">No attachments{% endif %}</tr>
++{% endfor %}
++{% else %}<tr><td colspan="6">No matching mail yet.</tr>{% endfor %}
++</table></section>
++{% if more %}<a href="?view={{view|urlencode}}&amp;before={{rows[-1].id}}">Older messages →</a>{% endif %}
++</main>
+diff --git a/tests/mail.js b/tests/mail.js
+new file mode 100644
+index 0000000..e359b3e
+--- /dev/null
++++ b/tests/mail.js
+@@ -0,0 +1,42 @@
++const assert = require("node:assert/strict");
++const data = {};
++let receive, retry, configure;
++global.messenger = {
++  storage:{local:{
++    get:async () => structuredClone(data),
++    set:async value => Object.assign(data, structuredClone(value)),
++    clear:async () => Object.keys(data).forEach(k => delete data[k])
++  }},
++  messengerUtilities:{parseMailboxString:async () => [{email:"a@external.test"}]},
++  messages:{
++    onNewMailReceived:{addListener:f => receive=f},
++    listAttachments:async id => id===1 ? [{name:"a.pdf",contentType:"application/pdf",size:123}] : [],
++    continueList:async () => ({messages:[{...msg,id:2}]})
++  },
++  alarms:{create(){},onAlarm:{addListener:f => retry=f}},
++  runtime:{onMessage:{addListener:f => configure=f}}
++};
++const msg = {id:1,author:"A <a@external.test>",recipients:["b@corp.test"],ccList:["c@corp.test"],subject:"private"};
++const sent = [];
++global.fetch = async (url, options) => {
++  assert.equal(url,"https://endy.test/api/mail");
++  sent.push(JSON.parse(options.body));
++  return {status:sent.length === 1 ? 503 : 204};
++};
++require("../thunderbird/background.js");
++(async () => {
++  await configure({config:{account:"x",origin:"https://endy.test",token:"w".repeat(32)}});
++  await receive({accountId:"other"},{messages:[msg]});
++  assert.equal(sent.length,0);
++  await receive({accountId:"x"},{messages:[msg],id:"next"});
++  assert.equal(data.pending.length,2);
++  await retry();
++  assert.deepEqual(sent[0],sent[1]);
++  assert.deepEqual(sent[1],{id:sent[0].id,sender:"a@external.test",recipients:"b@corp.test, c@corp.test",
++    files:[{name:"a.pdf",mime:"application/pdf",bytes:123}]});
++  assert.deepEqual(sent[2].files,[]);
++  assert.equal(data.pending.length,0);
++  await configure({config:null});
++  assert.deepEqual(data,{});
++  console.log("Simulated Thunderbird checks passed");
++})();
+diff --git a/tests/mail_log.py b/tests/mail_log.py
+new file mode 100644
+index 0000000..9b9aa64
+--- /dev/null
++++ b/tests/mail_log.py
+@@ -0,0 +1,46 @@
++"""Run from repo root with pgserver installed in the test venv."""
++import os
++import tempfile
++from pathlib import Path
++import pgserver
++from ingestion.mail_log import app
++
++with tempfile.TemporaryDirectory() as tmp:
++    server = pgserver.get_server(Path(tmp))
++    os.environ.update(LOG_DATABASE_URL=server.get_uri(), ENDY_DOMAINS="corp.test,second.test",
++                      ENDY_WRITE_KEY="w"*32, ENDY_READ_KEY="r"*32)
++    app.setup()
++    app.setup()
++    client = app.app.test_client()
++    view = ("endy", "r"*32)
++    headers = {"Authorization":"Bearer " + "w"*32}
++    data = dict(id="00000000-0000-4000-a000-000000000001", sender="a@CORP.test",
++                recipients="b@corp.test", files=[])
++
++    def send():
++        return client.post("/api/mail", headers=headers, json=data).status_code
++
++    def read(query=""):
++        response = client.get("/log"+query, auth=view)
++        assert response.status_code == 200
++        return response.text
++
++    assert client.get("/log").status_code == 401
++    assert client.get("/log", auth=("endy","w"*32)).status_code == 401
++    assert client.post("/api/mail", json=data).status_code == 401
++    assert send() == 204 and "No matching" in read()
++    data["sender"] = "a@evilcorp.test"
++    assert send() == send() == 204
++    assert read("?view=external").count(data["sender"]) == 1
++    assert "No matching" in read("?view=files")
++    data.update(id=data["id"][:-1]+"2", sender="a@second.test",
++                files=[dict(name="<test>.pdf", mime="application/pdf", bytes=0),
++                       dict(name="abc.txt", mime="text/plain", bytes=-1)])
++    assert send() == 400
++    data["files"][1]["bytes"] = 1234
++    assert send() == 204
++    html = read("?view=files")
++    assert all(x in html for x in ["&lt;test&gt;.pdf", "abc.txt", "application/pdf", "1,234", "Internal"])
++    assert "abc.txt" not in read("?view=external")
++    server.cleanup()
++    print("Mail Log PostgreSQL checks passed")
+diff --git a/thunderbird/background.js b/thunderbird/background.js
+new file mode 100644
+index 0000000..b68b645
+--- /dev/null
++++ b/thunderbird/background.js
+@@ -0,0 +1,76 @@
++const storage = messenger.storage.local;
++const clean = value => (value || "").replace(/[\x00-\x1f]/g, " ").trim();
++
++async function report(message) {
++  const authors = await messenger.messengerUtilities.parseMailboxString(message.author);
++  const sender = authors.length === 1 && authors[0].email || "Unknown sender";
++  const recipients = [...message.recipients, ...message.ccList].map(clean).join(", ");
++  const attachments = await messenger.messages.listAttachments(message.id);
++  return {
++    id: crypto.randomUUID(), sender: clean(sender), recipients: recipients || "Undisclosed",
++    files: attachments.map(file => ({
++      name: clean(file.name) || "Unnamed", mime: clean(file.contentType) || "application/octet-stream",
++      bytes: file.size
++    }))
++  };
++}
++
++async function flush() {
++  const {config, pending = []} = await storage.get(null);
++  if (!config) return;
++  while (pending.length) {
++    try {
++      const response = await fetch(config.origin + "/api/mail", {
++        method:"POST", redirect:"error", credentials:"omit", signal:AbortSignal.timeout(15000),
++        headers:{"Content-Type":"application/json", Authorization:"Bearer " + config.token},
++        body:JSON.stringify(pending[0])
++      });
++      if ([400,413].includes(response.status)) {
++        await storage.set({error:"A report was rejected for format or size."});
++      } else if (response.status !== 204) throw Error();
++    } catch {
++      console.warn("Endy upload paused. Check server and key.");
++      return;
++    }
++    pending.shift();
++    await storage.set({pending});
++  }
++}
++
++async function receive(folder, page) {
++  const {config} = await storage.get("config");
++  if (!config || config.account !== folder.accountId) return;
++  while (page) {
++    for (const message of page.messages) {
++      try {
++        const item = await report(message);
++        const {pending = []} = await storage.get("pending");
++        pending.push(item);
++        await storage.set({pending});
++      } catch {
++        await storage.set({error:"A message could not be read or queued."});
++      }
++    }
++    page = page.id ? await messenger.messages.continueList(page.id) : null;
++  }
++  await flush();
++}
++
++// Serialize changes so a retry cannot overwrite a newly queued message.
++let tail = Promise.resolve();
++function schedule(task) {
++  const result = tail.then(task);
++  tail = result.catch(() => console.warn("Endy mail processing failed"));
++  return result;
++}
++messenger.messages.onNewMailReceived.addListener((folder, page) => schedule(() => receive(folder, page)));
++messenger.alarms.onAlarm.addListener(() => schedule(flush));
++messenger.alarms.create("retry", {periodInMinutes:5});
++messenger.runtime.onMessage.addListener(({config}) => schedule(async () => {
++  if (!config) return storage.clear();
++  const old = await storage.get(null);
++  if (old.pending?.length && (old.config.origin !== config.origin || old.config.account !== config.account))
++    return "Pending reports exist. Retry or disable before changing account or server.";
++  await storage.set({config});
++  await flush();
++}));
+diff --git a/thunderbird/manifest.json b/thunderbird/manifest.json
+new file mode 100644
+index 0000000..182ac3b
+--- /dev/null
++++ b/thunderbird/manifest.json
+@@ -0,0 +1,11 @@
++{
++  "manifest_version": 2,
++  "name": "Endy Mail Log",
++  "version": "1.0.0",
++  "description": "Report new mail metadata for a selected account to your Endy server.",
++  "applications": {"gecko":{"id":"mail-log@endy.local","strict_min_version":"140.0"}},
++  "permissions": ["accountsRead","messagesRead","storage","alarms"],
++  "optional_permissions": ["https://*/*","http://127.0.0.1/*"],
++  "background": {"scripts":["background.js"]},
++  "options_ui": {"page":"options.html","open_in_tab":true}
++}
+diff --git a/thunderbird/options.html b/thunderbird/options.html
+new file mode 100644
+index 0000000..1da52c7
+--- /dev/null
++++ b/thunderbird/options.html
+@@ -0,0 +1,19 @@
++<!doctype html>
++<meta charset="utf-8">
++<title>Endy Mail Log</title>
++<style>
++body{max-width:34rem;margin:4rem auto;font:16px/1.6 system-ui;color:#12283c}
++input,select,button{display:block;font:inherit;padding:.5rem;margin-bottom:1rem;width:100%;box-sizing:border-box}
++button{background:#18596c;color:white;border:none;cursor:pointer}
++</style>
++<h1>Endy Mail Log</h1>
++<p>Send new mail sender, visible To/Cc addresses and attachment names, MIME types and sizes to Endy for classification. Message bodies and file contents stay out of the report. The key and pending reports are stored in this Thunderbird profile.</p>
++<form>
++<label>Account<select required id="account"></select></label>
++<label>Endy server origin<input required type="url" id="server" placeholder="https://endy.example.org"></label>
++<label>Upload key<input required type="password" id="token" minlength="32" maxlength="128"></label>
++<button>Enable reporting</button>
++</form>
++<button id="stop">Disable and clear pending reports</button>
++<p role="status" id="state"></p>
++<script src="options.js"></script>
+diff --git a/thunderbird/options.js b/thunderbird/options.js
+new file mode 100644
+index 0000000..03c6a8f
+--- /dev/null
++++ b/thunderbird/options.js
+@@ -0,0 +1,41 @@
++const byId = id => document.getElementById(id);
++const storage = messenger.storage.local;
++async function show() {
++  const {config, pending = [], error} = await storage.get(null);
++  byId("state").textContent = config
++    ? "Enabled · " + pending.length + " pending. " + (error || "")
++    : "Disabled";
++}
++async function init() {
++  const {config} = await storage.get("config");
++  for (const account of await messenger.accounts.list()) {
++    byId("account").add(new Option(account.name, account.id));
++  }
++  if (config) {
++    byId("server").value = config.origin;
++    byId("account").value = config.account;
++    byId("token").value = config.token;
++  }
++  await show();
++}
++document.querySelector("form").onsubmit = async event => {
++  event.preventDefault();
++  try {
++    const url = new URL(byId("server").value);
++    if ((url.protocol !== "https:" && !(url.protocol === "http:" && url.hostname === "127.0.0.1"))
++        || url.href !== url.origin + "/") throw Error("Enter an HTTPS origin or local http://127.0.0.1:8290");
++    if (!await messenger.permissions.request({origins:[url.protocol + "//" + url.hostname + "/*"]}))
++      throw Error("Server permission denied");
++    const result = await messenger.runtime.sendMessage({config:{
++      account:byId("account").value, origin:url.origin, token:byId("token").value
++    }});
++    if (result) throw Error(result);
++    await show();
++  } catch (e) { byId("state").textContent = e.message; }
++};
++byId("stop").onclick = async () => {
++  await messenger.runtime.sendMessage({config:null});
++  byId("token").value = "";
++  await show();
++};
++init();

@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Log | Endy</title>
+<style>
+body{margin:0;background:#eef3f7;color:#172b3b;font:16px/1.5 system-ui}
+header{background:#12283c;color:white;padding:16px 5%;font-weight:bold}
+main{margin:32px auto;width:90%}section{overflow:auto;background:white;border-radius:10px}
+nav{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:20px}
+a{color:#18596c;padding:8px 14px;display:inline-block;border-radius:6px}
+[aria-current]{background:#18596c;color:white;text-decoration:none}
+table{border-collapse:collapse;width:100%;text-align:left}
+td,th{padding:14px;border-bottom:1px solid #dee6ed;vertical-align:top;overflow-wrap:anywhere;min-width:9rem}
+th{background:#f8fafc}strong{color:#993c0a}small{display:block}
+</style>
+<header>Endy Service Desk &nbsp; / &nbsp; Log</header>
+<main><h1>Incoming mail</h1>
+<nav>{% for key,label in [('','All logged mail'),('external','External senders'),('files','With attachments')] %}
+<a href="?view={{key}}" {% if view==key %}aria-current="page"{% endif %}>{{label}}</a>{% endfor %}</nav>
+<section><table>
+<tr><th>Logged (UTC)<th>Sender<th>Recipients<th>Attachment<th>Format<th>Size (bytes)</tr>
+{% for row in rows %}
+{% for f in row.files or [none] %}
+<tr>{% if loop.first %}
+<td rowspan="{{loop.length}}">{{row.stamp.strftime('%Y-%m-%d %H:%M:%S')}}<small>#{{row.id}}</small>
+<td rowspan="{{loop.length}}"><bdi>{{row.sender}}</bdi><small>{% if row.external %}<strong>External</strong>{% else %}Internal{% endif %}</small>
+<td rowspan="{{loop.length}}"><bdi>{{row.recipients}}</bdi>
+{% endif %}
+{% if f %}<td><bdi>{{f.name}}</bdi><td>{{f.mime}}<td>{{'{:,}'.format(f.bytes)}}
+{% else %}<td colspan="3">No attachments{% endif %}</tr>
+{% endfor %}
+{% else %}<tr><td colspan="6">No matching mail yet.</tr>{% endfor %}
+</table></section>
+{% if more %}<a href="?view={{view|urlencode}}&amp;before={{rows[-1].id}}">Older messages →</a>{% endif %}
+</main>

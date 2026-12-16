@@ -1,0 +1,11 @@
+{
+  "manifest_version": 2,
+  "name": "Endy Mail Log",
+  "version": "1.0.0",
+  "description": "Report new mail metadata for a selected account to your Endy server.",
+  "applications": {"gecko":{"id":"mail-log@endy.local","strict_min_version":"140.0"}},
+  "permissions": ["accountsRead","messagesRead","storage","alarms"],
+  "optional_permissions": ["https://*/*","http://127.0.0.1/*"],
+  "background": {"scripts":["background.js"]},
+  "options_ui": {"page":"options.html","open_in_tab":true}
+}
