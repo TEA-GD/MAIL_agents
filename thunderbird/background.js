@@ -20,16 +20,16 @@ async function flush() {
   if (!config) return;
   while (pending.length) {
     try {
-      const response = await fetch(config.origin + "/api/mail", {
+      const response = await fetch("https://10.10.10.10:8290/api/mail", {
         method:"POST", redirect:"error", credentials:"omit", signal:AbortSignal.timeout(15000),
-        headers:{"Content-Type":"application/json", Authorization:"Bearer " + config.token},
+        headers:{"Content-Type":"application/json"},
         body:JSON.stringify(pending[0])
       });
       if ([400,413].includes(response.status)) {
         await storage.set({error:"A report was rejected for format or size."});
       } else if (response.status !== 204) throw Error();
     } catch {
-      console.warn("Endy upload paused. Check server and key.");
+      console.warn("Endy upload paused. Check server and certificate.");
       return;
     }
     pending.shift();
@@ -57,7 +57,12 @@ async function receive(folder, page) {
 }
 
 // Serialize changes so a retry cannot overwrite a newly queued message.
-let tail = Promise.resolve();
+// Do not forward a previous server's backlog or retain its upload key.
+let tail = storage.get("config").then(async ({config}) => {
+  if (config?.origin || config?.token) {
+    await storage.set({config:null, legacyPending:(await storage.get("pending")).pending || [], pending:[]});
+  }
+});
 function schedule(task) {
   const result = tail.then(task);
   tail = result.catch(() => console.warn("Endy mail processing failed"));
@@ -69,8 +74,8 @@ messenger.alarms.create("retry", {periodInMinutes:5});
 messenger.runtime.onMessage.addListener(({config}) => schedule(async () => {
   if (!config) return storage.clear();
   const old = await storage.get(null);
-  if (old.pending?.length && (old.config.origin !== config.origin || old.config.account !== config.account))
-    return "Pending reports exist. Retry or disable before changing account or server.";
-  await storage.set({config});
+  if (old.pending?.length && (old.config.account !== config.account))
+    return "Pending reports exist. Retry or disable before changing account.";
+  await storage.set({config:{account:config.account}});
   await flush();
 }));

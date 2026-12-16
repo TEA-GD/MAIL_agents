@@ -7,7 +7,7 @@ from ingestion.mail_log import app
 
 with tempfile.TemporaryDirectory() as tmp:
     server = pgserver.get_server(Path(tmp))
-    os.environ.update(LOG_DATABASE_URL=server.get_uri(), ENDY_DOMAINS="corp.test,second.test",
+    os.environ.update(ENDY_KEYLESS="0", LOG_DATABASE_URL=server.get_uri(), ENDY_DOMAINS="corp.test,second.test",
                       ENDY_WRITE_KEY="w"*32, ENDY_READ_KEY="r"*32)
     app.setup()
     app.setup()
@@ -42,5 +42,12 @@ with tempfile.TemporaryDirectory() as tmp:
     html = read("?view=files")
     assert all(x in html for x in ["&lt;test&gt;.pdf", "abc.txt", "application/pdf", "1,234", "Internal"])
     assert "abc.txt" not in read("?view=external")
+    os.environ["ENDY_KEYLESS"] = "1"
+    del os.environ["ENDY_WRITE_KEY"]
+    app.setup()
+    data.update(id=data["id"][:-1]+"3", sender="test@outside.test")
+    assert client.post("/api/mail", json=data).status_code == 204
+    assert client.get("/log").status_code == 401
+    assert data["sender"] in read("?view=external")
     server.cleanup()
     print("Mail Log PostgreSQL checks passed")

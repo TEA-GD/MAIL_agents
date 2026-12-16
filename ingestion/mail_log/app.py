@@ -19,11 +19,11 @@ def connect():
 def setup():
     global domains, writer, reader
     domains = {d.strip().lower() for d in os.environ["ENDY_DOMAINS"].split(",")}
-    writer = os.environ["ENDY_WRITE_KEY"]
+    writer = None if os.getenv("ENDY_KEYLESS") == "1" else os.environ["ENDY_WRITE_KEY"]
     reader = os.environ["ENDY_READ_KEY"]
     if not all(re.fullmatch(r"[a-z0-9.-]+", d) for d in domains):
         raise ValueError("Supply comma-separated ASCII domains")
-    if writer == reader or not all(re.fullmatch(r"[!-~]{32,128}", k) for k in (writer, reader)):
+    if writer == reader or not all(re.fullmatch(r"[!-~]{32,128}", k) for k in ([reader] if writer is None else [writer, reader])):
         raise ValueError("Use two distinct random keys of 32–128 printable ASCII characters")
     with connect() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS public.endy_mail_log (
@@ -42,7 +42,7 @@ def valid(value, limit):
 
 @app.post("/api/mail")
 def ingest():
-    if not secrets.compare_digest(request.headers.get("Authorization", "").encode(),
+    if writer is not None and not secrets.compare_digest(request.headers.get("Authorization", "").encode(),
                                   ("Bearer " + writer).encode()):
         abort(401)
     data = request.get_json()

@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const data = {};
+const data = {config:{origin:"https://old.test",token:"old"},pending:[{id:"old"}]};
 let receive, retry, configure;
 global.messenger = {
   storage:{local:{
@@ -19,13 +19,17 @@ global.messenger = {
 const msg = {id:1,author:"A <a@external.test>",recipients:["b@corp.test"],ccList:["c@corp.test"],subject:"private"};
 const sent = [];
 global.fetch = async (url, options) => {
-  assert.equal(url,"https://endy.test/api/mail");
+  assert.equal(url,"https://10.10.10.10:8290/api/mail");
+  assert.equal(options.headers.Authorization,undefined);
+  assert.equal(options.redirect,"error");
   sent.push(JSON.parse(options.body));
   return {status:sent.length === 1 ? 503 : 204};
 };
 require("../thunderbird/background.js");
 (async () => {
-  await configure({config:{account:"x",origin:"https://endy.test",token:"w".repeat(32)}});
+  await configure({config:{account:"x"}});
+  assert.deepEqual(data.config,{account:"x"});
+  assert.equal(data.legacyPending.length,1);
   await receive({accountId:"other"},{messages:[msg]});
   assert.equal(sent.length,0);
   await receive({accountId:"x"},{messages:[msg],id:"next"});
