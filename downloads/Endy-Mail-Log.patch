@@ -24,7 +24,7 @@ index b22f2e3..9751b3a 100644
           connectionString="Data Source=(LocalDB)\MSSQLLocalDB;Initial Catalog=EndyFroDemo;Integrated Security=True" />
 diff --git a/MAIL-LOG.md b/MAIL-LOG.md
 new file mode 100644
-index 0000000..a7bba74
+index 0000000..cfa261d
 --- /dev/null
 +++ b/MAIL-LOG.md
 @@ -0,0 +1,39 @@
@@ -42,7 +42,7 @@ index 0000000..a7bba74
 +"${ENDY_PREFIX:-$HOME/.local}/bin/endy-mail-log"
 +```
 +
-+Replace the example domains. Save the viewer password securely and supply it through a protected service environment on restart. The launcher creates public.endy_mail_log automatically. The service defaults to requiring ENDY_WRITE_KEY for older deployments. The fixed 1.1 client requires ENDY_KEYLESS=1 and sends no upload credentials.
++Replace the example domains. Save the viewer password securely and supply it through a protected service environment on restart. The launcher creates public.endy_mail_log automatically. The service defaults to requiring ENDY_WRITE_KEY for older deployments. The fixed 1.2 client requires ENDY_KEYLESS=1 and sends no upload credentials.
 +
 +## Publish only the upload endpoint
 +
@@ -52,23 +52,23 @@ index 0000000..a7bba74
 +
 +## Connect Thunderbird
 +
-+1. Install [Endy-Mail-Log.xpi](downloads/Endy-Mail-Log.xpi?raw=true) using the Add-ons and Themes gear menu or your approved deployment policy. Rebuild with `(cd thunderbird && zip ../Endy-Mail-Log.xpi manifest.json *.js *.html)` into a fresh archive.
-+2. In preferences select the authorized account and enable reporting. No server or credential fields are available. All uploads go to **https://10.10.10.10:8290/api/mail**. Redirects are refused. Version 1.0 users should drain pending reports before upgrading. On upgrade the old key is removed and reporting requires re-enabling. Old queued reports stay isolated locally until cleared with Disable and clear.
-+3. Receive a test message from an outside address and another from an internal address with two files. Refresh Log. Check External senders and With attachments. An internal message without files should not appear. Reopen preferences to check pending uploads or errors.
++1. Install [Endy-Mail-Log.xpi](downloads/Endy-Mail-Log.xpi?raw=true) using the Add-ons and Themes gear menu or your approved deployment policy. Rebuild with `(cd thunderbird && zip ../Endy-Mail-Log.xpi manifest.json background.js)` into a fresh archive.
++2. Reporting starts automatically for the Thunderbird profile's default account. No preferences or enable button are required. Verify that the default mailbox is authorized before installation, including on upgrades from previously disabled configurations. This follows the profile default even if it is a personal account. It does not identify the Windows login or follow the open folder. With no default, reporting pauses. All uploads go to **https://10.10.10.10:8290/api/mail** and redirects are refused. Drain old queues before upgrading. Version 1.0 reports and credentials are discarded on upgrade. Version 1.1 retries remain scoped to their original account.
++3. Receive a test message from an outside address and another from an internal address with two files. Refresh Log. Check External senders and With attachments. An internal message without files should not appear. Check a second account produces no reports.
 +
 +## Scope and handling
 +
-+Only new mail surfaced by Thunderbird's default onNewMailReceived event for the selected account is covered. No history import. Thunderbird can skip junk and special folders. Use one reporting profile per mailbox to avoid duplicate reports. The time shown is server ingestion time in UTC. Sender is the reported From address, not a verified identity. Missing or ambiguous addresses count as external. Internal matches are exact, case insensitive and require listing subdomains separately. Recipients are visible To and Cc headers. A hidden delivery address may be unavailable.
++Only new mail surfaced by Thunderbird's default onNewMailReceived event for the default account is covered. No history import. Thunderbird can skip junk and special folders. Use one reporting profile per mailbox to avoid duplicate reports. The time shown is server ingestion time in UTC. Sender is the reported From address, not a verified identity. Missing or ambiguous addresses count as external. Internal matches are exact, case insensitive and require listing subdomains separately. Recipients are visible To and Cc headers. A hidden delivery address may be unavailable.
 +
 +The server receives metadata for all new messages and discards internal messages without attachments. Files are those returned by Thunderbird listAttachments, with reported MIME type and byte size. No body, subject or file payload is uploaded. Protect the Thunderbird profile (pending metadata) and PostgreSQL backups. All viewers with the reader key see every logged account. Arrange retention and authorized monitoring before deployment. Records remain until removed by a database administrator.
 +
-+Uploads retry every five minutes with the same event ID. Disabling clears pending data. Local storage exhaustion, unreadable mail or rejected reports can cause gaps. Limits include 512 KiB per request and 500 files per message. This is a client-side activity log, not a guaranteed delivery audit.
++Uploads retry every five minutes with the same event ID. Queued reports remain in local storage and retry only while their account is the default. Local storage exhaustion, unreadable mail or rejected reports can cause gaps. Limits include 512 KiB per request and 500 files per message. This is a client-side activity log, not a guaranteed delivery audit.
 +
 +## Developer checks
 +
 +Run `node tests/mail.js` with Node 22+ for simulated extension events. With Flask, psycopg[binary] and pgserver installed run `PYTHONPATH=. python tests/mail_log.py` for isolated PostgreSQL tests.
 diff --git a/README.md b/README.md
-index 39f8dba..8c82ccb 100644
+index 39f8dba..bdf86e7 100644
 --- a/README.md
 +++ b/README.md
 @@ -1,4 +1,11 @@
@@ -78,7 +78,7 @@ index 39f8dba..8c82ccb 100644
 +
 +[Installation guide](MAIL-LOG.md) · [Download the Thunderbird 140+ extension](downloads/Endy-Mail-Log.xpi?raw=true) · [Endy integration patch](downloads/Endy-Mail-Log.patch) · [Original source bundle](downloads/Endy-source.zip)
 +
-+The [Thunderbird extension](thunderbird/) reports incoming mail metadata for a selected account. The [PostgreSQL Log module](ingestion/mail_log/) displays external messages and mail with attachments. Version 1.1 sends keyless uploads only to https://10.10.10.10:8290/api/mail. Configure the restricted HTTPS listener and viewer password before use.
++The [Thunderbird extension](thunderbird/) reports incoming mail metadata automatically for the default Thunderbird account. The [PostgreSQL Log module](ingestion/mail_log/) displays external messages and mail with attachments. Version 1.2 sends keyless uploads only to https://10.10.10.10:8290/api/mail. Configure the restricted HTTPS listener and viewer password before use.
 +
 +## Endy integration reference
  
@@ -283,18 +283,19 @@ index 0000000..3b56d01
 +</main>
 diff --git a/tests/mail.js b/tests/mail.js
 new file mode 100644
-index 0000000..52ad5c3
+index 0000000..ca1bd71
 --- /dev/null
 +++ b/tests/mail.js
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,56 @@
 +const assert = require("node:assert/strict");
 +const data = {config:{origin:"https://old.test",token:"old"},pending:[{id:"old"}]};
-+let receive, retry, configure;
++let receive, retry, current = null;
 +global.messenger = {
++  accounts:{getDefault:async () => current},
 +  storage:{local:{
 +    get:async () => structuredClone(data),
 +    set:async value => Object.assign(data, structuredClone(value)),
-+    clear:async () => Object.keys(data).forEach(k => delete data[k])
++    remove:async keys => keys.forEach(k => delete data[k])
 +  }},
 +  messengerUtilities:{parseMailboxString:async () => [{email:"a@external.test"}]},
 +  messages:{
@@ -303,7 +304,7 @@ index 0000000..52ad5c3
 +    continueList:async () => ({messages:[{...msg,id:2}]})
 +  },
 +  alarms:{create(){},onAlarm:{addListener:f => retry=f}},
-+  runtime:{onMessage:{addListener:f => configure=f}}
++
 +};
 +const msg = {id:1,author:"A <a@external.test>",recipients:["b@corp.test"],ccList:["c@corp.test"],subject:"private"};
 +const sent = [];
@@ -316,21 +317,30 @@ index 0000000..52ad5c3
 +};
 +require("../thunderbird/background.js");
 +(async () => {
-+  await configure({config:{account:"x"}});
-+  assert.deepEqual(data.config,{account:"x"});
-+  assert.equal(data.legacyPending.length,1);
++  await receive({accountId:"x"},{messages:[msg]});
++  await retry();
++  assert.deepEqual(data,{});
++  assert.equal(sent.length,0);
++  current = {id:"x"};
 +  await receive({accountId:"other"},{messages:[msg]});
 +  assert.equal(sent.length,0);
 +  await receive({accountId:"x"},{messages:[msg],id:"next"});
-+  assert.equal(data.pending.length,2);
++  assert.equal(data["pending:x"].length,2);
++  current = {id:"other"};
++  await retry();
++  assert.equal(sent.length,1);
++  current = {id:"x"};
 +  await retry();
 +  assert.deepEqual(sent[0],sent[1]);
 +  assert.deepEqual(sent[1],{id:sent[0].id,sender:"a@external.test",recipients:"b@corp.test, c@corp.test",
 +    files:[{name:"a.pdf",mime:"application/pdf",bytes:123}]});
 +  assert.deepEqual(sent[2].files,[]);
-+  assert.equal(data.pending.length,0);
-+  await configure({config:null});
-+  assert.deepEqual(data,{});
++  assert.equal(data["pending:x"].length,0);
++  current = {id:"other"};
++  await receive({accountId:"x"},{messages:[msg]});
++  assert.equal(sent.length,3);
++  await receive({accountId:"other"},{messages:[msg]});
++  assert.equal(sent.length,4);
 +  console.log("Simulated Thunderbird checks passed");
 +})();
 diff --git a/tests/mail_log.py b/tests/mail_log.py
@@ -394,10 +404,10 @@ index 0000000..f24bdb5
 +    print("Mail Log PostgreSQL checks passed")
 diff --git a/thunderbird/background.js b/thunderbird/background.js
 new file mode 100644
-index 0000000..5ce0f96
+index 0000000..6dc0c3e
 --- /dev/null
 +++ b/thunderbird/background.js
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,80 @@
 +const storage = messenger.storage.local;
 +const clean = value => (value || "").replace(/[\x00-\x1f]/g, " ").trim();
 +
@@ -416,9 +426,12 @@ index 0000000..5ce0f96
 +}
 +
 +async function flush() {
-+  const {config, pending = []} = await storage.get(null);
-+  if (!config) return;
++  const account = await messenger.accounts.getDefault(false);
++  if (!account?.id) return;
++  const key = "pending:" + account.id;
++  const pending = (await storage.get(key))[key] || [];
 +  while (pending.length) {
++    if ((await messenger.accounts.getDefault(false))?.id !== account.id) return;
 +    try {
 +      const response = await fetch("https://10.10.10.10:8290/api/mail", {
 +        method:"POST", redirect:"error", credentials:"omit", signal:AbortSignal.timeout(15000),
@@ -426,29 +439,30 @@ index 0000000..5ce0f96
 +        body:JSON.stringify(pending[0])
 +      });
 +      if ([400,413].includes(response.status)) {
-+        await storage.set({error:"A report was rejected for format or size."});
++        console.warn("Endy rejected a report for format or size.");
 +      } else if (response.status !== 204) throw Error();
 +    } catch {
 +      console.warn("Endy upload paused. Check server and certificate.");
 +      return;
 +    }
 +    pending.shift();
-+    await storage.set({pending});
++    await storage.set({[key]:pending});
 +  }
 +}
 +
 +async function receive(folder, page) {
-+  const {config} = await storage.get("config");
-+  if (!config || config.account !== folder.accountId) return;
++  const account = await messenger.accounts.getDefault(false);
++  if (!account?.id || account.id !== folder.accountId) return;
++  const key = "pending:" + account.id;
 +  while (page) {
 +    for (const message of page.messages) {
 +      try {
 +        const item = await report(message);
-+        const {pending = []} = await storage.get("pending");
++        const pending = (await storage.get(key))[key] || [];
 +        pending.push(item);
-+        await storage.set({pending});
++        await storage.set({[key]:pending});
 +      } catch {
-+        await storage.set({error:"A message could not be read or queued."});
++        console.warn("Endy could not read or queue a message.");
 +      }
 +    }
 +    page = page.id ? await messenger.messages.continueList(page.id) : null;
@@ -457,11 +471,14 @@ index 0000000..5ce0f96
 +}
 +
 +// Serialize changes so a retry cannot overwrite a newly queued message.
-+// Do not forward a previous server's backlog or retain its upload key.
-+let tail = storage.get("config").then(async ({config}) => {
-+  if (config?.origin || config?.token) {
-+    await storage.set({config:null, legacyPending:(await storage.get("pending")).pending || [], pending:[]});
++// Preserve fixed-server v1.1 retries under their original account only.
++let tail = storage.get(null).then(async state => {
++  const {config, pending} = state;
++  if (config?.account && !config.origin && !config.token && pending?.length) {
++    const key = "pending:" + config.account;
++    if (!state[key]) await storage.set({[key]:pending});
 +  }
++  await storage.remove(["config", "pending", "legacyPending", "error"]);
 +});
 +function schedule(task) {
 +  const result = tail.then(task);
@@ -471,25 +488,17 @@ index 0000000..5ce0f96
 +messenger.messages.onNewMailReceived.addListener((folder, page) => schedule(() => receive(folder, page)));
 +messenger.alarms.onAlarm.addListener(() => schedule(flush));
 +messenger.alarms.create("retry", {periodInMinutes:5});
-+messenger.runtime.onMessage.addListener(({config}) => schedule(async () => {
-+  if (!config) return storage.clear();
-+  const old = await storage.get(null);
-+  if (old.pending?.length && (old.config.account !== config.account))
-+    return "Pending reports exist. Retry or disable before changing account.";
-+  await storage.set({config:{account:config.account}});
-+  await flush();
-+}));
 diff --git a/thunderbird/manifest.json b/thunderbird/manifest.json
 new file mode 100644
-index 0000000..864fed8
+index 0000000..fcdea2b
 --- /dev/null
 +++ b/thunderbird/manifest.json
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,24 @@
 +{
 +  "manifest_version": 2,
 +  "name": "Endy Mail Log",
-+  "version": "1.1.0",
-+  "description": "Send selected account mail metadata to Endy at 10.10.10.10:8290.",
++  "version": "1.2.0",
++  "description": "Automatically send incoming sender, recipient and attachment metadata for Thunderbird's default account to 10.10.10.10:8290.",
 +  "applications": {
 +    "gecko": {
 +      "id": "mail-log@endy.local",
@@ -507,69 +516,5 @@ index 0000000..864fed8
 +    "scripts": [
 +      "background.js"
 +    ]
-+  },
-+  "options_ui": {
-+    "page": "options.html",
-+    "open_in_tab": true
 +  }
 +}
-diff --git a/thunderbird/options.html b/thunderbird/options.html
-new file mode 100644
-index 0000000..8ebf8fe
---- /dev/null
-+++ b/thunderbird/options.html
-@@ -0,0 +1,17 @@
-+<!doctype html>
-+<meta charset="utf-8">
-+<title>Endy Mail Log</title>
-+<style>
-+body{max-width:34rem;margin:4rem auto;font:16px/1.6 system-ui;color:#12283c}
-+input,select,button{display:block;font:inherit;padding:.5rem;margin-bottom:1rem;width:100%;box-sizing:border-box}
-+button{background:#18596c;color:white;border:none;cursor:pointer}
-+</style>
-+<h1>Endy Mail Log</h1>
-+<p>Send new mail sender, visible To/Cc addresses and attachment names, MIME types and sizes to https://10.10.10.10:8290/api/mail for classification. Message bodies and file contents stay out of the report. Pending reports are stored in this Thunderbird profile.</p>
-+<form>
-+<label>Account<select required id="account"></select></label>
-+<button>Enable reporting</button>
-+</form>
-+<button id="stop">Disable and clear pending reports</button>
-+<p role="status" id="state"></p>
-+<script src="options.js"></script>
-diff --git a/thunderbird/options.js b/thunderbird/options.js
-new file mode 100644
-index 0000000..3d14d76
---- /dev/null
-+++ b/thunderbird/options.js
-@@ -0,0 +1,31 @@
-+const byId = id => document.getElementById(id);
-+const storage = messenger.storage.local;
-+async function show() {
-+  const {config, pending = [], error, legacyPending} = await storage.get(null);
-+  byId("state").textContent = config
-+    ? "Enabled · " + pending.length + " pending. " + (error || "")
-+    : legacyPending?.length ? "Disabled. Old reports are held locally. Disable and clear to erase them." : "Disabled";
-+}
-+async function init() {
-+  const {config} = await storage.get("config");
-+  for (const account of await messenger.accounts.list()) {
-+    byId("account").add(new Option(account.name, account.id));
-+  }
-+  if (config) {
-+    byId("account").value = config.account;
-+  }
-+  await show();
-+}
-+document.querySelector("form").onsubmit = async event => {
-+  event.preventDefault();
-+  try {
-+    const result = await messenger.runtime.sendMessage({config:{account:byId("account").value}});
-+    if (result) throw Error(result);
-+    await show();
-+  } catch (e) { byId("state").textContent = e.message; }
-+};
-+byId("stop").onclick = async () => {
-+  await messenger.runtime.sendMessage({config:null});
-+  await show();
-+};
-+init();

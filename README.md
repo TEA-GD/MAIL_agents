@@ -3,7 +3,7 @@
 
 [Installation guide](MAIL-LOG.md) · [Download the Thunderbird 140+ extension](downloads/Endy-Mail-Log.xpi?raw=true) · [Endy integration patch](downloads/Endy-Mail-Log.patch) · [Original source bundle](downloads/Endy-source.zip)
 
-The [Thunderbird extension](thunderbird/) reports incoming mail metadata for a selected account. The [PostgreSQL Log module](ingestion/mail_log/) displays external messages and mail with attachments. Version 1.1 sends keyless uploads only to https://10.10.10.10:8290/api/mail. Configure the restricted HTTPS listener and viewer password before use.
+The [Thunderbird extension](thunderbird/) reports incoming mail metadata automatically for the default Thunderbird account. The [PostgreSQL Log module](ingestion/mail_log/) displays external messages and mail with attachments. Version 1.2 sends keyless uploads only to https://10.10.10.10:8290/api/mail. Configure the restricted HTTPS listener and viewer password before use.
 
 ## Endy integration reference
 

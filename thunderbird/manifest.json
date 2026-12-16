@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "Endy Mail Log",
-  "version": "1.1.0",
-  "description": "Send selected account mail metadata to Endy at 10.10.10.10:8290.",
+  "version": "1.2.0",
+  "description": "Automatically send incoming sender, recipient and attachment metadata for Thunderbird's default account to 10.10.10.10:8290.",
   "applications": {
     "gecko": {
       "id": "mail-log@endy.local",
@@ -20,9 +20,5 @@
     "scripts": [
       "background.js"
     ]
-  },
-  "options_ui": {
-    "page": "options.html",
-    "open_in_tab": true
   }
 }

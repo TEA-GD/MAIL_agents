@@ -12,7 +12,7 @@ export ENDY_READ_KEY="$(openssl rand -hex 32)"
 "${ENDY_PREFIX:-$HOME/.local}/bin/endy-mail-log"
 ```
 
-Replace the example domains. Save the viewer password securely and supply it through a protected service environment on restart. The launcher creates public.endy_mail_log automatically. The service defaults to requiring ENDY_WRITE_KEY for older deployments. The fixed 1.1 client requires ENDY_KEYLESS=1 and sends no upload credentials.
+Replace the example domains. Save the viewer password securely and supply it through a protected service environment on restart. The launcher creates public.endy_mail_log automatically. The service defaults to requiring ENDY_WRITE_KEY for older deployments. The fixed 1.2 client requires ENDY_KEYLESS=1 and sends no upload credentials.
 
 ## Publish only the upload endpoint
 
@@ -22,17 +22,17 @@ Replace the example domains. Save the viewer password securely and supply it thr
 
 ## Connect Thunderbird
 
-1. Install [Endy-Mail-Log.xpi](downloads/Endy-Mail-Log.xpi?raw=true) using the Add-ons and Themes gear menu or your approved deployment policy. Rebuild with `(cd thunderbird && zip ../Endy-Mail-Log.xpi manifest.json *.js *.html)` into a fresh archive.
-2. In preferences select the authorized account and enable reporting. No server or credential fields are available. All uploads go to **https://10.10.10.10:8290/api/mail**. Redirects are refused. Version 1.0 users should drain pending reports before upgrading. On upgrade the old key is removed and reporting requires re-enabling. Old queued reports stay isolated locally until cleared with Disable and clear.
-3. Receive a test message from an outside address and another from an internal address with two files. Refresh Log. Check External senders and With attachments. An internal message without files should not appear. Reopen preferences to check pending uploads or errors.
+1. Install [Endy-Mail-Log.xpi](downloads/Endy-Mail-Log.xpi?raw=true) using the Add-ons and Themes gear menu or your approved deployment policy. Rebuild with `(cd thunderbird && zip ../Endy-Mail-Log.xpi manifest.json background.js)` into a fresh archive.
+2. Reporting starts automatically for the Thunderbird profile's default account. No preferences or enable button are required. Verify that the default mailbox is authorized before installation, including on upgrades from previously disabled configurations. This follows the profile default even if it is a personal account. It does not identify the Windows login or follow the open folder. With no default, reporting pauses. All uploads go to **https://10.10.10.10:8290/api/mail** and redirects are refused. Drain old queues before upgrading. Version 1.0 reports and credentials are discarded on upgrade. Version 1.1 retries remain scoped to their original account.
+3. Receive a test message from an outside address and another from an internal address with two files. Refresh Log. Check External senders and With attachments. An internal message without files should not appear. Check a second account produces no reports.
 
 ## Scope and handling
 
-Only new mail surfaced by Thunderbird's default onNewMailReceived event for the selected account is covered. No history import. Thunderbird can skip junk and special folders. Use one reporting profile per mailbox to avoid duplicate reports. The time shown is server ingestion time in UTC. Sender is the reported From address, not a verified identity. Missing or ambiguous addresses count as external. Internal matches are exact, case insensitive and require listing subdomains separately. Recipients are visible To and Cc headers. A hidden delivery address may be unavailable.
+Only new mail surfaced by Thunderbird's default onNewMailReceived event for the default account is covered. No history import. Thunderbird can skip junk and special folders. Use one reporting profile per mailbox to avoid duplicate reports. The time shown is server ingestion time in UTC. Sender is the reported From address, not a verified identity. Missing or ambiguous addresses count as external. Internal matches are exact, case insensitive and require listing subdomains separately. Recipients are visible To and Cc headers. A hidden delivery address may be unavailable.
 
 The server receives metadata for all new messages and discards internal messages without attachments. Files are those returned by Thunderbird listAttachments, with reported MIME type and byte size. No body, subject or file payload is uploaded. Protect the Thunderbird profile (pending metadata) and PostgreSQL backups. All viewers with the reader key see every logged account. Arrange retention and authorized monitoring before deployment. Records remain until removed by a database administrator.
 
-Uploads retry every five minutes with the same event ID. Disabling clears pending data. Local storage exhaustion, unreadable mail or rejected reports can cause gaps. Limits include 512 KiB per request and 500 files per message. This is a client-side activity log, not a guaranteed delivery audit.
+Uploads retry every five minutes with the same event ID. Queued reports remain in local storage and retry only while their account is the default. Local storage exhaustion, unreadable mail or rejected reports can cause gaps. Limits include 512 KiB per request and 500 files per message. This is a client-side activity log, not a guaranteed delivery audit.
 
 ## Developer checks
 

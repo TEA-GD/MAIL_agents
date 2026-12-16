@@ -16,9 +16,12 @@ async function report(message) {
 }
 
 async function flush() {
-  const {config, pending = []} = await storage.get(null);
-  if (!config) return;
+  const account = await messenger.accounts.getDefault(false);
+  if (!account?.id) return;
+  const key = "pending:" + account.id;
+  const pending = (await storage.get(key))[key] || [];
   while (pending.length) {
+    if ((await messenger.accounts.getDefault(false))?.id !== account.id) return;
     try {
       const response = await fetch("https://10.10.10.10:8290/api/mail", {
         method:"POST", redirect:"error", credentials:"omit", signal:AbortSignal.timeout(15000),
@@ -26,29 +29,30 @@ async function flush() {
         body:JSON.stringify(pending[0])
       });
       if ([400,413].includes(response.status)) {
-        await storage.set({error:"A report was rejected for format or size."});
+        console.warn("Endy rejected a report for format or size.");
       } else if (response.status !== 204) throw Error();
     } catch {
       console.warn("Endy upload paused. Check server and certificate.");
       return;
     }
     pending.shift();
-    await storage.set({pending});
+    await storage.set({[key]:pending});
   }
 }
 
 async function receive(folder, page) {
-  const {config} = await storage.get("config");
-  if (!config || config.account !== folder.accountId) return;
+  const account = await messenger.accounts.getDefault(false);
+  if (!account?.id || account.id !== folder.accountId) return;
+  const key = "pending:" + account.id;
   while (page) {
     for (const message of page.messages) {
       try {
         const item = await report(message);
-        const {pending = []} = await storage.get("pending");
+        const pending = (await storage.get(key))[key] || [];
         pending.push(item);
-        await storage.set({pending});
+        await storage.set({[key]:pending});
       } catch {
-        await storage.set({error:"A message could not be read or queued."});
+        console.warn("Endy could not read or queue a message.");
       }
     }
     page = page.id ? await messenger.messages.continueList(page.id) : null;
@@ -57,11 +61,14 @@ async function receive(folder, page) {
 }
 
 // Serialize changes so a retry cannot overwrite a newly queued message.
-// Do not forward a previous server's backlog or retain its upload key.
-let tail = storage.get("config").then(async ({config}) => {
-  if (config?.origin || config?.token) {
-    await storage.set({config:null, legacyPending:(await storage.get("pending")).pending || [], pending:[]});
+// Preserve fixed-server v1.1 retries under their original account only.
+let tail = storage.get(null).then(async state => {
+  const {config, pending} = state;
+  if (config?.account && !config.origin && !config.token && pending?.length) {
+    const key = "pending:" + config.account;
+    if (!state[key]) await storage.set({[key]:pending});
   }
+  await storage.remove(["config", "pending", "legacyPending", "error"]);
 });
 function schedule(task) {
   const result = tail.then(task);
@@ -71,11 +78,3 @@ function schedule(task) {
 messenger.messages.onNewMailReceived.addListener((folder, page) => schedule(() => receive(folder, page)));
 messenger.alarms.onAlarm.addListener(() => schedule(flush));
 messenger.alarms.create("retry", {periodInMinutes:5});
-messenger.runtime.onMessage.addListener(({config}) => schedule(async () => {
-  if (!config) return storage.clear();
-  const old = await storage.get(null);
-  if (old.pending?.length && (old.config.account !== config.account))
-    return "Pending reports exist. Retry or disable before changing account.";
-  await storage.set({config:{account:config.account}});
-  await flush();
-}));
